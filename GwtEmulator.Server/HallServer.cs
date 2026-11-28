@@ -3595,24 +3595,16 @@ public class HallServer : GameServer
         var crew = _crewRepo.GetCrewByGuid(msg.CrewGuid);
         if (crew == null) { session.Send(new PK_HC_LearnCrewSkill { Flag = 0, SkillId = msg.SkillId, CrewGuid = msg.CrewGuid }); return; }
 
-        int currentLevel = GetCrewSkillLevel(crew.SkillIds, msg.SkillId);
-
-        if (currentLevel >= skill.MaxLevel)
+        // Cannot pick an already learned skill or start a second skill while one is in progress
+        var existing = ParseCrewSkills(crew.SkillIds);
+        if (existing.Any(e => e.SkillId == msg.SkillId) || existing.Count >= 30)
         {
             session.Send(new PK_HC_LearnCrewSkill { Flag = 0, SkillId = msg.SkillId, CrewGuid = msg.CrewGuid });
             return;
         }
 
-        int newLevel = currentLevel + 1;
-        int skillCost = 1000 * newLevel * crew.CurLv;
-        if (data.Silver < skillCost)
-        {
-            session.Send(new PK_HC_LearnCrewSkill { Flag = 0, SkillId = msg.SkillId, CrewGuid = msg.CrewGuid });
-            return;
-        }
-
-        string newSkillIds = UpsertCrewSkillLevel(crew.SkillIds, msg.SkillId, newLevel);
-        _accountRepo.UpdateResources(data.PlayerGUID, silver: data.Silver - skillCost);
+        // Selecting a new skill at Lv 12 is free in the client UI (progress grows from battle XP; 0 -> expcost)
+        string newSkillIds = UpsertCrewSkillLevel(crew.SkillIds, msg.SkillId, 1);
         _crewRepo.UpdateCrewSkills(msg.CrewGuid, newSkillIds, msg.SkillId, 0);
         session.Send(new PK_HC_LearnCrewSkill { Flag = 1, SkillId = msg.SkillId, CrewGuid = msg.CrewGuid });
         session.Send(new PK_HC_Update_CrewSkill
@@ -3622,7 +3614,7 @@ public class HallServer : GameServer
             LastSkillExp = 0,
             Ids = BuildCrewSkillIdArray(newSkillIds)
         });
-        SendMoneyExpByGuid(session, data.PlayerGUID);
+        Console.WriteLine($"[HS] Crew {crew.CrewGuid} started learning skill {msg.SkillId} ({skill.Name})");
     }
 
     private void HandleQuickLearnCrewSkill(GameSession session, PK_CH_QuickLearnCrewSkill msg)
@@ -3631,37 +3623,33 @@ public class HallServer : GameServer
         if (data == null) { session.Send(new PK_HC_QuickLearnCrewSkill { Result = 0, CrewGuid = msg.CrewGuid }); return; }
 
         var crew = _crewRepo.GetCrewByGuid(msg.CrewGuid);
-        if (crew == null) { session.Send(new PK_HC_QuickLearnCrewSkill { Result = 0, CrewGuid = msg.CrewGuid }); return; }
+        if (crew == null || crew.Lastlearn <= 0) { session.Send(new PK_HC_QuickLearnCrewSkill { Result = 0, CrewGuid = msg.CrewGuid }); return; }
 
         var skill = _gameTables.GetSkill(crew.Lastlearn);
         if (skill == null) { session.Send(new PK_HC_QuickLearnCrewSkill { Result = 0, CrewGuid = msg.CrewGuid }); return; }
 
-        int currentLevel = GetCrewSkillLevel(crew.SkillIds, crew.Lastlearn);
-        int targetLevel = skill.MaxLevel;
-        int totalCost = 0;
-        for (int lvl = currentLevel + 1; lvl <= targetLevel; lvl++)
-        {
-            totalCost += 1000 * lvl * crew.CurLv;
-        }
-
-        if (data.Gold < totalCost)
+        // Client shows static gold price (ShopTools.GetStaticItemPrice(QuickLearnCrewSkill) = 100 gold)
+        const int quickLearnGold = 100;
+        if (data.Gold < quickLearnGold)
         {
             session.Send(new PK_HC_QuickLearnCrewSkill { Result = 0, CrewGuid = msg.CrewGuid });
             return;
         }
 
-        string skillIds = UpsertCrewSkillLevel(crew.SkillIds, crew.Lastlearn, targetLevel);
-        _accountRepo.UpdateResources(data.PlayerGUID, gold: data.Gold - totalCost);
-        _crewRepo.UpdateCrewSkills(msg.CrewGuid, skillIds, crew.Lastlearn, targetLevel);
+        string skillIds = UpsertCrewSkillLevel(crew.SkillIds, crew.Lastlearn, 1);
+        _accountRepo.UpdateResources(data.PlayerGUID, gold: data.Gold - quickLearnGold);
+        // Setting Lastlearn=0 tells the client that EVERY skill in Ids[] is 100% learned (exp == expcost)
+        _crewRepo.UpdateCrewSkills(msg.CrewGuid, skillIds, 0, 0);
         session.Send(new PK_HC_QuickLearnCrewSkill { Result = 1, CrewGuid = msg.CrewGuid });
         session.Send(new PK_HC_Update_CrewSkill
         {
             CrewGuid = msg.CrewGuid,
-            LastSkillId = crew.Lastlearn,
-            LastSkillExp = targetLevel,
+            LastSkillId = 0,
+            LastSkillExp = 0,
             Ids = BuildCrewSkillIdArray(skillIds)
         });
         SendMoneyExpByGuid(session, data.PlayerGUID);
+        Console.WriteLine($"[HS] Crew {crew.CrewGuid} quick-learned skill {skill.Id} ({skill.Name}) to 100%");
     }
 
     private void HandleResetCrewSkill(GameSession session, PK_CH_ResetCrewSkill msg)
@@ -5665,27 +5653,55 @@ public class HallServer : GameServer
                 Console.WriteLine($"[HS] Corps loyalty +{loyaltyGain} for {data.PlayerName}");
             }
 
-            // Crew: add EXP to all crew in the player's active tank and level up
+            // Crew: add EXP to crew in the fought tank, level up to Lv 12, and progress active crew skill
             var tanks = _tankRepo.GetPlayerTanks(data.PlayerGUID);
-            var activeTank = tanks.FirstOrDefault();   // first tank = currently selected
+            var activeTank = (res != null && res.TankId > 0
+                ? tanks.FirstOrDefault(t => t.VehicleId == res.TankId)
+                : null) ?? tanks.FirstOrDefault();
             if (activeTank != null)
             {
                 var tankEntry   = _gameTables.GetTank(activeTank.VehicleId);
                 int tier        = tankEntry?.Tier ?? 1;
-                int crewExpGain = tier * 120;           // tier 10 → 1200 EXP per battle
+                int baseCrewExp = Math.Max(tier * 120, res?.Exp ?? 0);
                 var crew        = _crewRepo.GetPlayerCrew(data.PlayerGUID)
                                            .Where(c => c.TankGuid == activeTank.TankGUID)
                                            .ToList();
                 foreach (var member in crew)
                 {
-                    int newExp   = member.CurExp + crewExpGain;
-                    int newLevel = member.CurLv;
-                    // Level threshold: level * level * 500  (lv 1→2=500, 2→3=2000, 3→4=4500...)
-                    while (newLevel < 20 && newExp >= CrewLevelThreshold(newLevel + 1))
-                        newLevel++;
-                    _crewRepo.UpdateCrewExp(member.CrewGuid, newExp, newLevel);
-                    if (newLevel > member.CurLv)
-                        Console.WriteLine($"[HS] Crew {member.CrewId} leveled up {member.CurLv}→{newLevel}");
+                    var skillMods = _gameTables.EvaluateCrewSkills(
+                        member.SkillIds, member.Lastlearn, member.LastSkillExp,
+                        activeTank.VehicleId, tankEntry?.Type ?? 0, tankEntry?.Nation ?? 0);
+                    int crewExpGain = (int)MathF.Round(baseCrewExp * (1f + skillMods.CrewExpBonus)); // Skill 22 (+20% XP)
+
+                    if (member.CurLv < 12)
+                    {
+                        int newExp   = member.CurExp + crewExpGain;
+                        int newLevel = member.CurLv;
+                        while (newLevel < 12 && newExp >= CrewLevelThreshold(newLevel + 1))
+                            newLevel++;
+                        _crewRepo.UpdateCrewExp(member.CrewGuid, newExp, newLevel);
+                        if (newLevel > member.CurLv)
+                            Console.WriteLine($"[HS] Crew {member.CrewId} leveled up {member.CurLv}→{newLevel}");
+                    }
+                    else if (member.Lastlearn > 0)
+                    {
+                        var entries = ParseCrewSkills(member.SkillIds);
+                        int idx = entries.FindIndex(e => e.SkillId == member.Lastlearn);
+                        int order = idx >= 0 ? idx + 1 : entries.Count + 1;
+                        int needExp = _gameTables.GetSkillExpCost(order);
+                        int newSkillExp = member.LastSkillExp + crewExpGain;
+                        if (newSkillExp >= needExp)
+                        {
+                            // Skill reached 100% -> mark completed (Lastlearn = 0)
+                            _crewRepo.UpdateCrewSkills(member.CrewGuid, member.SkillIds, 0, 0);
+                            Console.WriteLine($"[HS] Crew {member.CrewGuid} COMPLETED skill {member.Lastlearn} (100%)!");
+                        }
+                        else
+                        {
+                            _crewRepo.UpdateCrewSkills(member.CrewGuid, member.SkillIds, member.Lastlearn, newSkillExp);
+                            Console.WriteLine($"[HS] Crew {member.CrewGuid} skill {member.Lastlearn} XP: {newSkillExp}/{needExp} (+{crewExpGain})");
+                        }
+                    }
                 }
                 if (crew.Count > 0)
                     SendPlayerAllCrew(session, data.PlayerGUID);

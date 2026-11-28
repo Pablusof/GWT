@@ -180,8 +180,49 @@ public class SkillEntry
 {
     public int Id { get; set; }
     public string Name { get; set; } = string.Empty;
-    public int MaxLevel { get; set; } = 10;
+    public string NameKey { get; set; } = string.Empty;
+    public int Type { get; set; } = 1;
+    public bool ImmediateEffect { get; set; } = true;
+    public string Effect { get; set; } = string.Empty;
+    public string EffectRate { get; set; } = string.Empty;
+    public int TriggerType { get; set; }
+    public int TriggerRate { get; set; }
+    public string AddOrReduce { get; set; } = string.Empty;
+    public bool IsSuperSkill { get; set; }
+    public int MaxLevel { get; set; } = 1;
     public float[] Effects { get; set; } = new float[0];
+}
+
+public class SkillCostEntry
+{
+    public int Order { get; set; }
+    public int ExpCost { get; set; }
+}
+
+public sealed class CrewSkillModifiers
+{
+    public float CamoStationaryBonus;  // effect 1 (+%)
+    public float CamoMoveBonus;        // effect 2 (+%)
+    public float ViewRangeBonus;       // effect 4 (+%)
+    public float FuelTankHpBonus;      // effect 5 (+%)
+    public float AmmoRackHpBonus;      // effect 6 (+%)
+    public float MoveDispersionReduce; // effect 7 (-%)
+    public float HullDispersionReduce; // effect 8 (-%)
+    public float TurretDispersionReduce;// effect 9 (-%)
+    public float TrackRepairSpeedBonus;// effect 10 (+%)
+    public float OnFireReloadBonus;    // effect 11 (-% reload when burning)
+    public float DamageTakenReduce;    // effect 12 (-% incoming damage)
+    public float HullRotateBonus;      // effect 13 (+%)
+    public float TurretRotateBonus;    // effect 14 (+%)
+    public float TurnSlowdownReduce;   // effect 15 (-%)
+    public float ModuleCritBonus;      // effect 16 (+% enemy module damage chance)
+    public bool  HasIntuition;         // effect 17 (instant Sixth Sense lamp)
+    public float CrewExpBonus;         // effect 18 (+% crew XP after battle)
+    public float ReloadSpeedBonus;     // effect 20 passive (-% reload time)
+    public float AimTimeReduce;        // effect 21 (-% aiming time)
+    public float LowHpThresholdFrac;   // trigger 2 (e.g. 0.20 = <20% HP)
+    public float LowHpReloadBonus;     // trigger 2 + effect 20 (-% reload when below HP threshold)
+    public int   ActiveSkillCount;
 }
 
 public class ResearchEntry

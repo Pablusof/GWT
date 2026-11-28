@@ -73,6 +73,7 @@ public class GameTablesService
     private readonly Dictionary<int, List<TankTransformEntry>> _transformsByTank = new(); // v47: tank_id -> модификации
     private readonly Dictionary<int, MapEntry> _maps = new();
     private readonly Dictionary<int, SkillEntry> _skills = new();
+    private readonly Dictionary<int, int> _skillCosts = new();
     private readonly List<ResearchEntry> _research = new();
     private readonly Dictionary<int, List<ResearchEntry>> _researchByTank = new();
     private readonly Dictionary<(int TankId, int PartType, int PartId), ResearchEntry> _researchByPart = new();
@@ -2012,17 +2013,177 @@ public class GameTablesService
         };
     }
 
+    private sealed class CrewSkillsJsonPayload
+    {
+        public List<SkillEntry> Skills { get; set; } = new();
+        public List<SkillCostEntry> SkillCosts { get; set; } = new();
+    }
+
+    public int GetSkillExpCost(int order)
+    {
+        if (order <= 0) return 4788;
+        if (_skillCosts.TryGetValue(order, out int cost)) return cost;
+        // Extrapolate smoothly beyond order 19 if needed
+        return 4489441 + Math.Max(0, order - 19) * 357145;
+    }
+
+    public CrewSkillModifiers EvaluateCrewSkills(string? skillIds, int lastLearn, int lastSkillExp, int vehicleId, int tankType, int tankNation)
+    {
+        var mods = new CrewSkillModifiers();
+        if (string.IsNullOrWhiteSpace(skillIds)) return mods;
+
+        var entries = new List<int>();
+        foreach (var raw in skillIds.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 0 && int.TryParse(parts[0], out int sid) && sid > 0 && !entries.Contains(sid))
+                entries.Add(sid);
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            int sid = entries[i];
+            if (!_skills.TryGetValue(sid, out var sk)) continue;
+
+            float progress;
+            if (lastLearn > 0 && sid == lastLearn)
+            {
+                int need = Math.Max(1, GetSkillExpCost(i + 1));
+                progress = Math.Clamp((float)lastSkillExp / need, 0f, 1f);
+            }
+            else
+            {
+                progress = 1f;
+            }
+
+            float frac;
+            if (progress >= 1f) frac = 1f;
+            else if (sk.ImmediateEffect && progress >= 0.30f) frac = progress;
+            else continue;
+
+            // Check trigger applicability
+            bool isLowHpTrigger = false;
+            switch (sk.TriggerType)
+            {
+                case 0: // Passive always active (skill 110 is USSR universal loader)
+                    if (sk.Id == 110 && tankNation != 0 && tankNation != 1) continue;
+                    break;
+                case 1: // Intuition (Sixth Sense)
+                    mods.HasIntuition = true;
+                    mods.ActiveSkillCount++;
+                    continue;
+                case 2: // Low HP threshold (e.g. < 20% HP)
+                    isLowHpTrigger = true;
+                    break;
+                case 3: // Specific vehicle ID mastery/loader
+                    if (vehicleId != sk.TriggerRate) continue;
+                    break;
+                case 4: // Tank class (1=LT, 2=MT, 3=HT, 4=TD)
+                case 5: // Class-group loader
+                    if (tankType != sk.TriggerRate) continue;
+                    break;
+                default:
+                    break;
+            }
+
+            mods.ActiveSkillCount++;
+            var effs  = (sk.Effect ?? "").Split('_', StringSplitOptions.RemoveEmptyEntries);
+            var rates = (sk.EffectRate ?? "").Split('_', StringSplitOptions.RemoveEmptyEntries);
+            for (int j = 0; j < Math.Min(effs.Length, rates.Length); j++)
+            {
+                if (!int.TryParse(effs[j], out int effId)) continue;
+                if (!float.TryParse(rates[j], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float rawRate)) continue;
+                float pct = (rawRate / 100f) * frac;
+
+                if (isLowHpTrigger)
+                {
+                    if (effId == 20)
+                    {
+                        mods.LowHpThresholdFrac = Math.Max(mods.LowHpThresholdFrac, Math.Clamp(sk.TriggerRate / 100f, 0.05f, 0.50f));
+                        mods.LowHpReloadBonus += pct;
+                    }
+                    continue;
+                }
+
+                switch (effId)
+                {
+                    case 1:  mods.CamoStationaryBonus += pct; break;
+                    case 2:  mods.CamoMoveBonus += pct; break;
+                    case 4:  mods.ViewRangeBonus += pct; break;
+                    case 5:  mods.FuelTankHpBonus += pct; break;
+                    case 6:  mods.AmmoRackHpBonus += pct; break;
+                    case 7:  mods.MoveDispersionReduce += pct; break;
+                    case 8:  mods.HullDispersionReduce += pct; break;
+                    case 9:  mods.TurretDispersionReduce += pct; break;
+                    case 10:
+                        // Table_Skill row 10 has rawRate=100 for "+10% HT track repair" (tooltip says +10%)
+                        float repairPct = (rawRate >= 100f ? 0.10f : rawRate / 100f) * frac;
+                        mods.TrackRepairSpeedBonus += repairPct;
+                        break;
+                    case 11: mods.OnFireReloadBonus += pct; break;
+                    case 12: mods.DamageTakenReduce += pct; break;
+                    case 13: mods.HullRotateBonus += pct; break;
+                    case 14: mods.TurretRotateBonus += pct; break;
+                    case 15: mods.TurnSlowdownReduce += pct; break;
+                    case 16: mods.ModuleCritBonus += pct; break;
+                    case 17: mods.HasIntuition = true; break;
+                    case 18: mods.CrewExpBonus += pct; break;
+                    case 20: mods.ReloadSpeedBonus += pct; break;
+                    case 21: mods.AimTimeReduce += pct; break;
+                }
+            }
+        }
+
+        return mods;
+    }
+
     private void LoadSkills()
     {
-        AddSkill(1, "Eagle Eye", 10, new[] { 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f });
-        AddSkill(2, "Iron Will", 10, new[] { 2f, 4f, 6f, 8f, 10f, 12f, 14f, 16f, 18f, 20f });
-        AddSkill(3, "Quick Reload", 10, new[] { 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f });
-        AddSkill(4, "Smooth Ride", 10, new[] { 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f });
-        AddSkill(5, "Fireproof", 10, new[] { 5f, 10f, 15f, 20f, 25f, 30f, 35f, 40f, 45f, 50f });
-        AddSkill(6, "Repair Master", 10, new[] { 5f, 10f, 15f, 20f, 25f, 30f, 35f, 40f, 45f, 50f });
-        AddSkill(7, "Sixth Sense", 10, new[] { 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f });
-        AddSkill(8, "Brothers in Arms", 10, new[] { 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f });
-        AddSkill(9, "Camouflage", 10, new[] { 2f, 4f, 6f, 8f, 10f, 12f, 14f, 16f, 18f, 20f });
+        _skillCosts.Clear();
+        try
+        {
+            string path = Path.Combine(AppContext.BaseDirectory, "GameTables", "Data", "crew_skills.json");
+            if (File.Exists(path))
+            {
+                var payload = JsonSerializer.Deserialize<CrewSkillsJsonPayload>(
+                    File.ReadAllText(path),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (payload != null)
+                {
+                    foreach (var s in payload.Skills)
+                    {
+                        if (s.Id <= 0) continue;
+                        s.MaxLevel = Math.Max(1, s.MaxLevel);
+                        _skills[s.Id] = s;
+                    }
+                    foreach (var c in payload.SkillCosts)
+                    {
+                        if (c.Order > 0 && c.ExpCost > 0)
+                            _skillCosts[c.Order] = c.ExpCost;
+                    }
+                    Console.WriteLine($"[GameTables] Loaded {_skills.Count} Table_Skill rows and {_skillCosts.Count} Table_Skill_Cost tiers from crew_skills.json");
+                    if (_skills.Count > 0) return;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[GameTables] Failed to load crew_skills.json: {ex.Message}");
+        }
+
+        // Fallback minimal skills if JSON missing
+        AddSkill(1, "Полная маскировка", 1, new[] { 5f });
+        AddSkill(2, "Орлиный глаз", 1, new[] { 5f });
+        AddSkill(3, "Защита уязвимых мест", 1, new[] { 10f });
+        AddSkill(4, "Стабилизация прицела", 1, new[] { 5f });
+        AddSkill(5, "Экспресс-ремонт", 1, new[] { 10f });
+        AddSkill(6, "Быстрый огонь", 1, new[] { 10f });
+        AddSkill(7, "Поглощение урона", 1, new[] { 10f });
+        AddSkill(8, "Мастерское управление", 1, new[] { 10f });
+        AddSkill(9, "Смертельный выстрел", 1, new[] { 10f });
+        AddSkill(14, "Интуиция", 1, new[] { 0f });
+        AddSkill(15, "Раскрытие потенциала", 1, new[] { 5f });
+        AddSkill(22, "Ветераны", 1, new[] { 20f });
     }
 
     private void AddSkill(int id, string name, int maxLevel, float[] effects)

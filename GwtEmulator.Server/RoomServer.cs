@@ -820,32 +820,62 @@ public class RoomServer : GameServer
     /// and must not substitute an HP or mobility bonus in their place. Defense-only
     /// combat effects live in ApplyDefenseEquipmentFlags.
     /// </summary>
-    private (float hpMult, float flatHp) ApplyCrewAndEquipmentBonuses(float[] attrs, long playerGuid, long tankGuid, bool isDefenseMode)
+    private (float hpMult, float flatHp) ApplyCrewAndEquipmentBonuses(float[] attrs, long playerGuid, long tankGuid, bool isDefenseMode, int vehicleId = 0)
     {
         float hpMult = 1f;
         float flatHp = 0f;
 
-        // ── Crew level → reload (2.4775% per level, 29.73% at level 12) ────────
-        // The BATTLE tank is built from THIS attribute array (sent as
-        // RoomMainTankAttribute), and the client does NOT apply the crew effect in
-        // battle — it only does so in the hangar (ComputeNewAttribute). So the crew
-        // reload speed-up has to be baked in here, or it never applies in a fight.
-        // attrs[24] = EReloadTime. Same formula as the hangar (DLL) + Hall paths.
-        if (_crewRepo != null && tankGuid != 0 && attrs.Length > 24 && attrs[24] > 0.001f)
+        // ── Crew level → reload (2.4775% per level, 29.73% at level 12) + ALL 114 Table_Skill perks ──
+        if (_crewRepo != null && tankGuid != 0)
         {
             try
             {
                 var crew = _crewRepo.GetPlayerCrew(playerGuid)
                                     .FirstOrDefault(c => c.TankGuid == tankGuid);
                 int crewLv = crew?.CurLv ?? 0;
-                if (crewLv > 0)
+                if (crewLv > 0 && attrs.Length > 24 && attrs[24] > 0.001f)
                 {
                     float rate = Math.Min(crewLv * (0.2291667f / 12f), 0.9f);
                     attrs[24] *= (1f - rate);
                     Console.WriteLine($"[RS] Crew reload: lvl={crewLv} → -{rate*100:F2}% (reload now {attrs[24]:F2}s)");
                 }
+                if (crew != null && !string.IsNullOrWhiteSpace(crew.SkillIds))
+                {
+                    var tankEntry = vehicleId > 0 ? _gameTables.GetTank(vehicleId) : null;
+                    var mods = _gameTables.EvaluateCrewSkills(
+                        crew.SkillIds, crew.Lastlearn, crew.LastSkillExp,
+                        vehicleId, tankEntry?.Type ?? 0, tankEntry?.Nation ?? 0);
+                    if (mods.ActiveSkillCount > 0)
+                    {
+                        if (mods.CamoStationaryBonus > 0f && attrs.Length > 21) attrs[21] = Math.Clamp(attrs[21] * (1f + mods.CamoStationaryBonus), 0f, 0.75f);
+                        if (mods.CamoMoveBonus > 0f && attrs.Length > 22) attrs[22] = Math.Clamp(attrs[22] * (1f + mods.CamoMoveBonus), 0f, 0.75f);
+                        if (mods.ViewRangeBonus > 0f && attrs.Length > 20)
+                        {
+                            float maxView = Math.Max(attrs[20], 400f);
+                            attrs[20] = Math.Min(maxView, attrs[20] * (1f + mods.ViewRangeBonus));
+                        }
+                        if (mods.FuelTankHpBonus > 0f && attrs.Length > 32) attrs[32] *= (1f + mods.FuelTankHpBonus);
+                        if (mods.AmmoRackHpBonus > 0f && attrs.Length > 31) attrs[31] *= (1f + mods.AmmoRackHpBonus);
+                        if (mods.MoveDispersionReduce > 0f && attrs.Length > 17) attrs[17] *= Math.Max(0.3f, 1f - mods.MoveDispersionReduce);
+                        if (mods.HullDispersionReduce > 0f && attrs.Length > 16) attrs[16] *= Math.Max(0.3f, 1f - mods.HullDispersionReduce);
+                        if (mods.TurretDispersionReduce > 0f && attrs.Length > 15) attrs[15] *= Math.Max(0.3f, 1f - mods.TurretDispersionReduce);
+                        if (mods.HullRotateBonus > 0f && attrs.Length > 4) attrs[4] *= (1f + mods.HullRotateBonus);
+                        if (mods.TurretRotateBonus > 0f && attrs.Length > 12) attrs[12] *= (1f + mods.TurretRotateBonus);
+                        if (mods.TurnSlowdownReduce > 0f && attrs.Length > 11)
+                        {
+                            float k = Math.Max(0.5f, 1f - mods.TurnSlowdownReduce);
+                            attrs[5] *= k; attrs[6] *= k; attrs[7] *= k;
+                            attrs[11] *= (1f + mods.TurnSlowdownReduce);
+                        }
+                        if (mods.ReloadSpeedBonus > 0f && attrs.Length > 24 && attrs[24] > 0.001f)
+                            attrs[24] *= Math.Max(0.35f, 1f - mods.ReloadSpeedBonus);
+                        if (mods.AimTimeReduce > 0f && attrs.Length > 19)
+                            attrs[19] *= Math.Max(0.4f, 1f - mods.AimTimeReduce);
+                        Console.WriteLine($"[RS] Crew skills applied ({mods.ActiveSkillCount}): reload={attrs[24]:F2}s view={attrs[20]:F0}m aim={attrs[19]:F2}s intuition={mods.HasIntuition}");
+                    }
+                }
             }
-            catch (Exception ex) { Console.WriteLine($"[RS] Crew reload error: {ex.Message}"); }
+            catch (Exception ex) { Console.WriteLine($"[RS] Crew bonus error: {ex.Message}"); }
         }
 
         // ── Equipment effects ──────────────────────────────────────────────
@@ -969,6 +999,44 @@ public class RoomServer : GameServer
         player.FireDamageMult        = 1f;
         player.HasAutoExtinguisher   = false;
         player.HideFactor            = attrs != null && attrs.Length > 21 ? Math.Clamp(attrs[21], 0f, 0.7f) : 0f;
+        player.AmmoRackHpMult        = 1f;
+        player.FuelTankHpMult        = 1f;
+        player.ModuleCritBonus       = 0f;
+        player.OnFireReloadBonus     = 0f;
+        player.LowHpThresholdFrac    = 0f;
+        player.LowHpReloadBonus      = 0f;
+        player.LowHpPerkTriggered    = false;
+        player.HasIntuitionSkill     = false;
+        player.IntuitionLampActive   = false;
+        player.LastSentReloadSeconds = player.BaseReloadSeconds;
+
+        // Crew runtime combat perks (Table_Skill)
+        if (_crewRepo != null && tankGuid != 0)
+        {
+            try
+            {
+                var crew = _crewRepo.GetPlayerCrew(player.PlayerGUID)
+                                    .FirstOrDefault(c => c.TankGuid == tankGuid);
+                if (crew != null && !string.IsNullOrWhiteSpace(crew.SkillIds))
+                {
+                    var tankEntry = _gameTables.GetTank(player.VehicleId);
+                    var mods = _gameTables.EvaluateCrewSkills(
+                        crew.SkillIds, crew.Lastlearn, crew.LastSkillExp,
+                        player.VehicleId, tankEntry?.Type ?? 0, tankEntry?.Nation ?? 0);
+                    player.TrackRepairSpeedBonus += mods.TrackRepairSpeedBonus;
+                    if (mods.DamageTakenReduce > 0f)
+                        player.DamageTakenMult *= Math.Max(0.5f, 1f - mods.DamageTakenReduce);
+                    player.AmmoRackHpMult     *= (1f + mods.AmmoRackHpBonus);
+                    player.FuelTankHpMult     *= (1f + mods.FuelTankHpBonus);
+                    player.ModuleCritBonus    += mods.ModuleCritBonus;
+                    player.OnFireReloadBonus  += mods.OnFireReloadBonus;
+                    player.LowHpThresholdFrac  = mods.LowHpThresholdFrac;
+                    player.LowHpReloadBonus   += mods.LowHpReloadBonus;
+                    player.HasIntuitionSkill   = mods.HasIntuition;
+                }
+            }
+            catch (Exception ex) { Console.WriteLine($"[RS] Crew combat flags error: {ex.Message}"); }
+        }
 
         if (_equipRepo != null && tankGuid != 0)
         {
@@ -2817,7 +2885,7 @@ public class RoomServer : GameServer
                                                                   player.RadioStationID, player.GaugeID) : null,
             player.MainGunID, 0, curHp);
         // Apply equipment bonuses to the attribute array and HP.
-        var (hpMult, flatHp) = ApplyCrewAndEquipmentBonuses(attrs, login.PlayerGUID, player.TankGUID, mode == BattleGameMode.Defense);
+        var (hpMult, flatHp) = ApplyCrewAndEquipmentBonuses(attrs, login.PlayerGUID, player.TankGUID, mode == BattleGameMode.Defense, player.VehicleId);
         // v29: базовую перезарядку для адреналина берём ПОСЛЕ бонусов экипажа и
         // оснащения — раньше я снимал её до них, поэтому способность считала вдвое от
         // «голой» таблицы и на прокачанном танке фактически замедляла перезарядку.
@@ -3612,10 +3680,23 @@ public class RoomServer : GameServer
                 }
             }
 
-            // v12: «ОБНАРУЖЕН»/«замаскирован» — переход засвета САМОГО игрока вражеской командой.
-            // PK_RC_SynCoverState: 0 = camo_out (обнаружен), 1 = camo_in (скрыт).
-            foreach (var hp in room.Players.Values.Where(p => !p.IsBot && p.IsLoaded && !p.IsDead))
+            // v12 + v1.5.7: «ОБНАРУЖЕН»/«замаскирован» + оригинальная ЛАМПА ЗАСВЕТА (Шестое чувство).
+            // PK_RC_SkillEffect(1) запускает BattleMedalPanel.StartIntuition() (золотая лампа «ОБНАРУЖЕН!»),
+            // а PK_RC_BeDarked гасит её (BattleMedalPanel.OnTankDarked()).
+            // С перком «Интуиция» (ID 14) лампа срабатывает мгновенно (0 с), без него — через 2.0 с.
+            foreach (var hp in room.Players.Values.Where(p => !p.IsBot && p.IsLoaded && p.Session != null))
             {
+                if (hp.IsDead)
+                {
+                    if (hp.IntuitionLampActive || hp.SpottedByEnemy)
+                    {
+                        hp.IntuitionLampActive = false;
+                        hp.SpottedByEnemy = false;
+                        try { hp.Session!.Send(new PK_RC_BeDarked()); } catch { }
+                    }
+                    continue;
+                }
+
                 byte enemyGroup = (byte)(1 - hp.Group);
                 bool directlySeen = IsSpottedBy(hp, enemyGroup, room);
                 if (directlySeen)
@@ -3624,7 +3705,22 @@ public class RoomServer : GameServer
                 if (seen != hp.SpottedByEnemy)
                 {
                     hp.SpottedByEnemy = seen;
-                    try { hp.Session.Send(new PK_RC_SynCoverState { CoverState = seen ? (byte)0 : (byte)1 }); } catch { }
+                    if (seen) hp.SpottedSinceUtc = now;
+                    try { hp.Session!.Send(new PK_RC_SynCoverState { CoverState = seen ? (byte)0 : (byte)1 }); } catch { }
+                    if (!seen && hp.IntuitionLampActive)
+                    {
+                        hp.IntuitionLampActive = false;
+                        try { hp.Session!.Send(new PK_RC_BeDarked()); } catch { }
+                    }
+                }
+                if (seen && !hp.IntuitionLampActive)
+                {
+                    double delaySec = hp.HasIntuitionSkill ? 0.0 : 2.0;
+                    if ((now - hp.SpottedSinceUtc).TotalSeconds >= delaySec)
+                    {
+                        hp.IntuitionLampActive = true;
+                        try { hp.Session!.Send(new PK_RC_SkillEffect { EffectType = 1 }); } catch { }
+                    }
                 }
             }
         }
@@ -3691,7 +3787,7 @@ public class RoomServer : GameServer
                                                                   ph.EngineID, ph.FueltankID, ph.CartridgeID,
                                                                   ph.RadioStationID, ph.GaugeID) : null,
             ph.MainGunID, 0, baseMaxHp);
-        var (phHpMult, phFlatHp) = ApplyCrewAndEquipmentBonuses(attrs, ph.PlayerGUID, ph.TankGUID, mode == BattleGameMode.Defense);
+        var (phHpMult, phFlatHp) = ApplyCrewAndEquipmentBonuses(attrs, ph.PlayerGUID, ph.TankGUID, mode == BattleGameMode.Defense, ph.VehicleId);
         float phRawView = attrs.Length > 20 && attrs[20] > 0f ? attrs[20]
                         : (tankEntry != null && tankEntry.ViewRange > 0 ? tankEntry.ViewRange : 260f);
         ph.DetectRange = ComputeHumanDetectRange(phRawView, ph.PlayerGUID, ph.TankGUID);
@@ -4096,6 +4192,7 @@ public class RoomServer : GameServer
                 // ВАЖНО: PVEGame.OnSynHP требует валидный AttackPlayerGuid (иначе игнорирует пакет!)
                 BroadcastToRoom(room, new PK_RC_SynHP { AttackerGUID = caster.PlayerGUID, PlayerGUID = caster.PlayerGUID, CurHp = caster.CurHp, Reason = 0 });
                 RepairAllPlayerModules(room, caster, extinguishFire: true);
+                UpdateDynamicReloadBuff(caster);
                 Console.WriteLine($"[RS] Skill: {caster.PlayerGUID} repaired to {caster.CurHp}");
                 break;
             case 2: // Supply ammo — refill the magazine
@@ -7218,6 +7315,88 @@ public class RoomServer : GameServer
         try { p.Session.Send(new PK_RC_FightVoiceTip { Value = voiceCode }); } catch { }
     }
 
+    // Dynamically updates client EReloadTime (attr 24) for conditional crew perks:
+    //  • Skill 6 («Быстрый огонь»): +10% rate of fire while burning
+    //  • Skill 15 («Раскрытие потенциала»): +5% reload speed when HP < 20% (+ ESkill_Blood icon!)
+    // Respects active Stimulant (ReloadBuffUntil) so it never overwrites the ×0.5 buff.
+    private static void UpdateDynamicReloadBuff(RoomPlayer? p)
+    {
+        if (p == null || p.IsBot || p.Session == null || p.BaseReloadSeconds <= 0.05f) return;
+        var now = DateTime.UtcNow;
+        if (now < p.ReloadBuffUntil) return; // Stimulant owns reload while active
+
+        float mult = 1f;
+        bool burning = p.FuelTankState == 2 && now < p.BurnUntil && !p.IsDead;
+        if (burning && p.OnFireReloadBonus > 0f)
+            mult *= Math.Max(0.5f, 1f - p.OnFireReloadBonus);
+
+        bool lowHp = !p.IsDead && p.CurHp > 0 && p.MaxHp > 0 && p.LowHpThresholdFrac > 0f && p.LowHpReloadBonus > 0f
+                     && ((float)p.CurHp / p.MaxHp) < p.LowHpThresholdFrac;
+        if (lowHp)
+        {
+            mult *= Math.Max(0.5f, 1f - p.LowHpReloadBonus);
+            if (!p.LowHpPerkTriggered)
+            {
+                p.LowHpPerkTriggered = true;
+                try { p.Session.Send(new PK_RC_SkillEffect { EffectType = 2 }); } catch { } // ESkill_Blood
+            }
+        }
+        else if (p.LowHpPerkTriggered && (p.IsDead || p.CurHp <= 0 || (p.MaxHp > 0 && (float)p.CurHp / p.MaxHp >= p.LowHpThresholdFrac)))
+        {
+            p.LowHpPerkTriggered = false;
+        }
+
+        float targetReload = Math.Max(0.4f, p.BaseReloadSeconds * mult);
+        if (MathF.Abs(targetReload - p.LastSentReloadSeconds) > 0.01f)
+        {
+            p.LastSentReloadSeconds = targetReload;
+            try
+            {
+                p.Session.Send(new PK_RC_ChangeAttribute
+                {
+                    Attributes = new[] { ((byte)24, targetReload) }, // EqAttributeType.EReloadTime = 24
+                });
+            }
+            catch { }
+        }
+    }
+
+    // Builds the exact ShootFeedBackTips bitmask expected by DamageLabelDock._parseFeedBackFlag
+    // (bits 0..16): 3=Ricochet, 4=PierceFailed, 6/8=Left/Right Track Destroyed,
+    // 9=Damage_Body (yellow damage number), 10/11=AmmoBay Hit/Dest, 12/13/14=Fuel Hit/Dest/Fire,
+    // 16=Enemy Destroyed.
+    public static int BuildShootFeedbackFlag(byte shellResult, int damage, int fixedDamage,
+        byte moduleShooterTip, bool trackDamaged, bool trackRight, bool lethalHit)
+    {
+        int flag = 0;
+        if (fixedDamage == 0)
+        {
+            if (shellResult == 4) flag |= 1 << 3;       // ESTip_Jump (РИКОШЕТ)
+            else if (shellResult == 1) flag |= 1 << 4;  // ESTip_PierceFailed (НЕТ ПРОБИТИЯ)
+            else if (damage > 0) flag |= 1 << 9;        // ESTip_Damage_Body (жёлтые цифры урона)
+        }
+        else if (damage > 0)
+        {
+            flag |= 1 << 9;
+        }
+
+        if (trackDamaged)
+            flag |= trackRight ? (1 << 8) : (1 << 6);   // ESTip_RightChassisDest / ESTip_LeftChassisDest
+
+        switch (moduleShooterTip)
+        {
+            case 3: flag |= 1 << 11; break;             // ESTip_AmmobayDest (ПОРАЖЕНИЕ БОЕУКЛАДКИ)
+            case 6: flag |= 1 << 10; break;             // ESTip_AmmobayHit (ПОПАДАНИЕ В БОЕУКЛАДКУ)
+            case 4: flag |= (1 << 13) | (1 << 14); break; // ESTip_FuelDest + ESTip_FuelContinue (ПОЖАР!)
+            case 7: flag |= 1 << 12; break;             // ESTip_FuelHit (ПОПАДАНИЕ ПО ТОПЛИВНОМУ БАКУ)
+        }
+
+        if (lethalHit)
+            flag |= 1 << 16;                            // ESTip_Death (ПРОТИВНИК УНИЧТОЖЕН)
+
+        return flag;
+    }
+
     private void RepairPlayerTracks(BattleRoom room, RoomPlayer p)
     {
         var widgets = new List<(byte, byte, byte)>();
@@ -7249,6 +7428,7 @@ public class RoomServer : GameServer
             SendWidget(room, p, null, (byte)EComponent.FuelTank, 0, 0);
         if (wasBurning)
             SendCrewVoice(p, 23); // FueltankFireMie
+        UpdateDynamicReloadBuff(p);
     }
 
     private void RepairAllPlayerModules(BattleRoom room, RoomPlayer p, bool extinguishFire)
@@ -7482,8 +7662,10 @@ public class RoomServer : GameServer
             else if (comp == 3) hitRightTrack = true;                     // RightChassis
         }
         bool hitTrack = hitLeftTrack || hitRightTrack;
+        bool trackRight = hitRightTrack && !hitLeftTrack;
+        bool trackBroken = false;
         if (hitTrack && _random.Next(100) < 35)
-            DamageTrackSide(attacker.Room, attacker, target, hitRightTrack && !hitLeftTrack, sendShooterTip: false);
+            trackBroken = DamageTrackSide(attacker.Room, attacker, target, trackRight, sendShooterTip: false);
 
         ResolveHit(attacker.Room, attacker, target,
             shellId, hit.ShellIndex,
@@ -7491,7 +7673,7 @@ public class RoomServer : GameServer
             0, 1, 0,
             0, 0, clientConfirmedPen: true,
             hitTurretPart: hitTurret, clientAngle: hit.MendAngle,
-            trackDamaged: hitTrack);
+            trackDamaged: trackBroken, trackRight: trackRight);
     }
 
     // 1K-17 laser (shell type 6) — a special guaranteed-damage weapon. Unlike AP we do
@@ -7627,22 +7809,17 @@ public class RoomServer : GameServer
     // Ломает гусеницу указанной стороны. Сторону сообщает КЛИЕНТ (EComponent
     // LeftChassis/RightChassis в PK_CR_APHit) — сервер больше не угадывает её по
     // геометрии, из-за чего раньше гусеница рвалась при попадании в корпус.
-    private void DamageTrackSide(BattleRoom room, RoomPlayer attacker, RoomPlayer target, bool right, bool sendShooterTip = true)
+    private bool DamageTrackSide(BattleRoom room, RoomPlayer attacker, RoomPlayer target, bool right, bool sendShooterTip = true)
     {
-        if (target.IsDead) return;
-        if (DateTime.UtcNow < target.TrackImmuneUntil) return; // Track Maintenance Device (attr 1007) immunity
-        if (right ? target.ChassisRDamaged : target.ChassisLDamaged) return; // уже сбита
+        if (target.IsDead) return false;
+        if (DateTime.UtcNow < target.TrackImmuneUntil) return false; // Track Maintenance Device (attr 1007) immunity
+        if (right ? target.ChassisRDamaged : target.ChassisLDamaged) return false; // уже сбита
         if (right) target.ChassisRDamaged = true; else target.ChassisLDamaged = true;
         float repairSec = TrackRepairSeconds / Math.Max(1f, 1f + target.TrackRepairSpeedBonus) * target.ConsumableRepairMult;
         repairSec = Math.Clamp(repairSec, 3f, 20f);
         target.TrackRepairAt = DateTime.UtcNow.AddSeconds(repairSec);
         target.CurrentSpeedMps = 0f;                 // мгновенно обездвижить (бот)
         byte comp = right ? (byte)3 : (byte)2;       // EComponent.RightChassis=3 / LeftChassis=2
-        // v18 (баг 1): Param — это ДЛИТЕЛЬНОСТЬ индикатора у клиента, а не «резерв».
-        // TankUIState.ApplyWidgetBuf -> InitOrResetBuf(ChassisInjure, param): именно этот
-        // элемент и рисует крупную надпись про сбитую гусеницу с иконкой и обратным
-        // отсчётом. Мы слали 0 — индикатор создавался с нулевой длительностью и гас
-        // мгновенно, поэтому надписи не было видно. Теперь шлём реальные секунды ремонта.
         BroadcastToRoom(room, new PK_RC_WidgetState
         {
             PlayerGUID       = target.PlayerGUID,
@@ -7650,17 +7827,16 @@ public class RoomServer : GameServer
             Widgets          = new (byte, byte, byte)[]
                 { (comp, (byte)Math.Ceiling(repairSec), (byte)2) }, // State.Damage=2
         });
-        // v12: крупные надписи — жертве «ГУСЕНИЦА УНИЧТОЖЕНА» (EBeTip 4), стрелку
-        // «уничтожил гусеницу» (EShootTip 5), как на референсном скрине.
         if (!target.IsBot)
             try { target.Session.Send(new PK_RC_BeShootedTip
                   { AttackerGuid = attacker.PlayerGUID, BeShootTips = new byte[] { 4 } }); } catch { }
         SendCrewVoice(target, 16); // DestroyTrackSelf
         if (sendShooterTip && !attacker.IsBot)
             try { attacker.Session.Send(new PK_RC_ShootTip
-                  { PlayerGuid = target.PlayerGUID, ShootFlag = 0, Damage = 0, ShootTip = 5 }); } catch { }
+                  { PlayerGuid = target.PlayerGUID, ShootFlag = right ? (1 << 8) : (1 << 6), Damage = 0, ShootTip = 5 }); } catch { }
         if (sendShooterTip)
             SendCrewVoice(attacker, 6); // DestroyTrackEnemy
+        return true;
     }
 
     // Возвращает ход, когда таймер ремонта истёк, и сообщает клиенту (State.Normal=0).
@@ -7702,8 +7878,8 @@ public class RoomServer : GameServer
         var rack    = _gameTables.GetPart(8, rackId);
         var fuel    = _gameTables.GetPart(9, fuelId);
         int tier    = Math.Max(1, tank?.Tier ?? p.Tier);
-        p.AmmoRackMaxHp = rack is { Value: > 0f } ? rack.Value : 180f + tier * 55f;
-        p.FuelTankMaxHp = fuel is { Value: > 0f } ? fuel.Value : 250f + tier * 12f;
+        p.AmmoRackMaxHp = (rack is { Value: > 0f } ? rack.Value : 180f + tier * 55f) * p.AmmoRackHpMult;
+        p.FuelTankMaxHp = (fuel is { Value: > 0f } ? fuel.Value : 250f + tier * 12f) * p.FuelTankHpMult;
         p.AmmoRackHp    = p.AmmoRackMaxHp;
         p.FuelTankHp    = p.FuelTankMaxHp;
     }
@@ -7744,6 +7920,7 @@ public class RoomServer : GameServer
                 }
                 Console.WriteLine($"[RS] AutoExtinguisher triggered for {target.PlayerGUID} using provision {pid}");
                 SendCrewVoice(target, 23); // FueltankFireMie
+                UpdateDynamicReloadBuff(target);
                 return true;
             }
         }
@@ -7757,9 +7934,15 @@ public class RoomServer : GameServer
     {
         EnsureModuleHp(target);
         bool sideRear   = absFace >= 60f;
-        // Сниженные шансы и урон по модулям: первый пробой не взрывает целый БК/бак с одного выстрела.
-        int  rackChance = (int)MathF.Round((hitTurret ? (sideRear ? 4 : 1) : (sideRear ? 7 : 2)) * target.AmmoBayNoDmgMult);
-        int  fuelChance = (int)MathF.Round((hitTurret ? 0 : (sideRear ? 6 : 2)) * target.FuelTankNoDmgMult);
+        // Сниженные шансы и урон по модулям + перк «Смертельный выстрел» (+10% шанс пробития модулей)
+        float critMult  = 1f + attacker.ModuleCritBonus;
+        int  rackChance = (int)MathF.Round((hitTurret ? (sideRear ? 4 : 1) : (sideRear ? 7 : 2)) * target.AmmoBayNoDmgMult * critMult);
+        int  fuelChance = (int)MathF.Round((hitTurret ? 0 : (sideRear ? 6 : 2)) * target.FuelTankNoDmgMult * critMult);
+        if (attacker.ModuleCritBonus > 0f)
+        {
+            rackChance = Math.Min(35, rackChance + (int)MathF.Round(attacker.ModuleCritBonus * 100f * 0.5f));
+            if (!hitTurret) fuelChance = Math.Min(30, fuelChance + (int)MathF.Round(attacker.ModuleCritBonus * 100f * 0.4f));
+        }
         float moduleDmg = damage * (0.25f + (float)_random.NextDouble() * 0.15f);
 
         // Не больше одного модуля за попадание: сперва бросок по БК, затем по баку.
@@ -7806,6 +7989,7 @@ public class RoomServer : GameServer
                 target.NextBurnTick     = DateTime.UtcNow.AddSeconds(1);
                 target.BurnAttackerGuid = attacker.PlayerGUID;
                 SendWidget(room, target, attacker, 9, 2, (byte)BurnSeconds);
+                UpdateDynamicReloadBuff(target); // Skill 6 («Быстрый огонь» при пожаре)
                 Console.WriteLine($"[RS] ПОЖАР (бак): {attacker.PlayerGUID} -> {target.PlayerGUID}");
                 return (new byte[] { 5, 10 }, 4, false);  // бак уничтожен + пожар / уничтожил бак
             }
@@ -7835,6 +8019,7 @@ public class RoomServer : GameServer
             p.FuelTankRepairAt = now.AddSeconds(ModuleRepairSeconds);
             SendWidget(room, p, null, 9, 1, (byte)ModuleRepairSeconds);
             SendCrewVoice(p, 23); // FueltankFireMie
+            UpdateDynamicReloadBuff(p);
             return;
         }
         if (now < p.NextBurnTick) return;
@@ -7854,6 +8039,10 @@ public class RoomServer : GameServer
             AttackerGUID = arsonist?.PlayerGUID ?? 0, PlayerGUID = p.PlayerGUID,
             CurHp = p.CurHp, Reason = 0,
         });
+        if (arsonist != null && !arsonist.IsBot && arsonist.Session != null)
+            try { arsonist.Session.Send(new PK_RC_ShootTip
+                  { PlayerGuid = p.PlayerGUID, ShootFlag = 1 << 14, Damage = burn, ShootTip = 4 }); } catch { }
+        UpdateDynamicReloadBuff(p);
     }
 
     // Автопочинка повреждённых (Injure) модулей до Normal + полный ХП модуля.
@@ -7917,7 +8106,8 @@ public class RoomServer : GameServer
         float attackerSkill = 0f,
         bool hitTurretPart = false,
         byte clientAngle = 255,
-        bool trackDamaged = false)
+        bool trackDamaged = false,
+        bool trackRight = false)
     {
         if (target.IsDead) return;
         // Friendly-fire guard at the resolution layer: no matter which path called us
@@ -8332,19 +8522,35 @@ public class RoomServer : GameServer
             CurHp = target.CurHp, Reason = 0,
         });
 
-        // ── v12: подсказки о модулях — крупные надписи по центру ────────────────
-        // Send at most ONE PK_RC_ShootTip per shot AFTER PK_RC_SynHP so NamePanelControl.CurDamage
-        // already holds this shot's damage and only a single floating damage number is spawned.
-        if (moduleVictimTips.Length > 0 && !target.IsBot)
-            try { target.Session.Send(new PK_RC_BeShootedTip
-                  { AttackerGuid = attacker.PlayerGUID, BeShootTips = moduleVictimTips }); } catch { }
-        byte shooterTip = moduleShooterTip != 0 ? moduleShooterTip : (trackDamaged ? (byte)5 : (byte)0);
-        if (shooterTip != 0 && !attacker.IsBot)
+        // ── v12 + v1.5.7: оригинальные отлетающие надписи и цифры урона над танком ──
+        // Отправляем ОДИН PK_RC_ShootTip на выстрел ПОСЛЕ PK_RC_SynHP, чтобы NamePanelControl.CurDamage
+        // уже содержал -damage, а ShootFlag (битовая маска ShootFeedBackTips) запускал нужные
+        // оригинальные отлетающие подписи (жёлтый урон, РИКОШЕТ, НЕТ ПРОБИТИЯ, криты, УНИЧТОЖЕН).
+        bool lethalHit = target.CurHp <= 0 && !target.IsDead;
+
+        if (!target.IsBot)
+        {
+            if (moduleVictimTips.Length > 0)
+                try { target.Session.Send(new PK_RC_BeShootedTip
+                      { AttackerGuid = attacker.PlayerGUID, BeShootTips = moduleVictimTips }); } catch { }
+            else if (lethalHit)
+                try { target.Session.Send(new PK_RC_BeShootedTip
+                      { AttackerGuid = attacker.PlayerGUID, BeShootTips = new byte[] { ammoDetonated ? (byte)8 : (byte)6 } }); } catch { }
+        }
+
+        int shootFlag = BuildShootFeedbackFlag(shellResult, damage, fixedDamage, moduleShooterTip, trackDamaged, trackRight, lethalHit);
+        byte shooterTip = moduleShooterTip != 0 ? moduleShooterTip
+                        : trackDamaged ? (byte)5
+                        : shellResult == 4 ? (byte)10
+                        : shellResult == 1 ? (byte)9
+                        : (byte)11;
+        if (shootFlag != 0 && !attacker.IsBot && attacker.Session != null)
             try { attacker.Session.Send(new PK_RC_ShootTip
-                  { PlayerGuid = target.PlayerGUID, ShootFlag = 0, Damage = damage, ShootTip = shooterTip }); } catch { }
+                  { PlayerGuid = target.PlayerGUID, ShootFlag = shootFlag, Damage = damage, ShootTip = shooterTip }); } catch { }
+
+        UpdateDynamicReloadBuff(target); // Skill 15 («Раскрытие потенциала» <20% HP)
 
         // ── Crew voiceover (PK_RC_FightVoiceTip = 392) ─────────────────────────
-        bool lethalHit = target.CurHp <= 0 && !target.IsDead;
         if (!attacker.IsBot)
         {
             byte atkVoice = 0;
@@ -9585,6 +9791,19 @@ public class RoomPlayer
     public bool     FastChangeShell       { get; set; }
     public bool     IgnoreWeatherVision   { get; set; }
     public float    HideFactor            { get; set; } = 0f;
+
+    // ── Crew skill runtime modifiers (Table_Skill) & Sixth Sense lamp state ──
+    public float    AmmoRackHpMult        { get; set; } = 1f;
+    public float    FuelTankHpMult        { get; set; } = 1f;
+    public float    ModuleCritBonus       { get; set; } = 0f;
+    public float    OnFireReloadBonus     { get; set; } = 0f;
+    public float    LowHpThresholdFrac    { get; set; } = 0f;
+    public float    LowHpReloadBonus      { get; set; } = 0f;
+    public bool     LowHpPerkTriggered    { get; set; }
+    public bool     HasIntuitionSkill     { get; set; }
+    public bool     IntuitionLampActive   { get; set; }
+    public DateTime SpottedSinceUtc       { get; set; }
+    public float    LastSentReloadSeconds { get; set; }
 
     // Spotting state: which enemy GUIDs this player currently sees in 3D.
     // Updated every MinimapTick under SpotLock; drives ViewState/BeLighted/TankHide sends.

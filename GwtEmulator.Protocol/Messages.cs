@@ -1614,6 +1614,26 @@ public class PK_RC_FightVoiceTip : BaseRequest
     }
 }
 
+[MessagePortal(TkMsgType.NM_RC_SkillEffect)]
+public class PK_RC_SkillEffect : BaseRequest
+{
+    // ESkillEffect: 1 = ESkill_Light (Sixth Sense lamp / StartIntuition), 2 = ESkill_Blood (Low-HP reload perk)
+    public byte EffectType;
+
+    public PK_RC_SkillEffect() => MsgType = TkMsgType.NM_RC_SkillEffect;
+
+    public override IRequest ReadByte(ByteArray byteArray)
+    {
+        EffectType = byteArray.ReadByte();
+        return this;
+    }
+
+    public override void WriteByte(ByteArray byteArray)
+    {
+        byteArray.WriteByte(EffectType);
+    }
+}
+
 // v23: экран очереди РЕЖИМА ОБОРОНЫ (id 394). Отдельный от PvP-экрана: показывает
 // «Игроков в бою: N/M», «Ожидается: K», «Участники боя», левую таблицу по уровням
 // машин (I..XI) и правую по уровням боя (I..V).
