@@ -2029,9 +2029,8 @@ public class RoomServer : GameServer
     // or drive through one another; tracked tanks stay pinned and never get pushed into hazards.
     private void SeparateFromTanks(BattleRoom room, RoomPlayer bot, ObstacleBox[] obstacles, MapConfig cfg)
     {
-        // Solid separation against living tanks AND dead wrecks; if a human is actively
-        // ramming a bot, let the bot yield smoothly along the push vector so ramming feels physical
-        // instead of bouncing the player off an immovable wall.
+        // Solid separation against living tanks AND dead wrecks; keep a crisp gap around
+        // human tanks so enemy/ally bots never interlock BoxColliders or "suck in" the player.
         if (bot.TrackImmobilized) return;
         float pushX = 0f, pushZ = 0f;
         bool pushedByHuman = false;
@@ -2042,16 +2041,23 @@ public class RoomServer : GameServer
             float dx = bot.PosX - other.PosX;
             float dz = bot.PosZ - other.PosZ;
             float d2 = dx * dx + dz * dz;
-            if (d2 >= SolidTankSpacing * SolidTankSpacing) continue;
+            float targetGap = (!other.IsBot && !other.IsDead) ? SolidTankSpacing + 1.0f : SolidTankSpacing;
+            if (d2 >= targetGap * targetGap) continue;
             float d = MathF.Sqrt(d2);
-            float overlap = SolidTankSpacing - d;
+            float overlap = targetGap - d;
             float scale = other.IsDead || !other.IsBot || other.TrackImmobilized ? 1.0f : 0.55f;
             float maxAmt = 0.42f;
             if (!other.IsBot && !other.IsDead)
             {
                 pushedByHuman = true;
-                float weightRatio = Math.Clamp((float)Math.Max(1, other.MaxHp) / Math.Max(1, bot.MaxHp), 0.35f, 1.6f);
-                maxAmt = 0.42f * weightRatio;
+                maxAmt = 0.85f;
+                // Stop the bot from continuing to drive INTO the human's collider
+                if (d > 0.05f && bot.CurrentSpeedMps > 0.1f)
+                {
+                    float byaw = bot.LastYaw * (MathF.PI / 180f);
+                    float toHumanDot = (-dx / d) * MathF.Sin(byaw) + (-dz / d) * MathF.Cos(byaw);
+                    if (toHumanDot > 0.15f) bot.CurrentSpeedMps = 0f;
+                }
             }
             if (d < 0.05f)
             {
@@ -2067,7 +2073,7 @@ public class RoomServer : GameServer
             }
         }
         if (pushX == 0f && pushZ == 0f) return;
-        float pushCap = pushedByHuman ? 0.65f : 0.42f;
+        float pushCap = pushedByHuman ? 0.90f : 0.42f;
         float pushLen = MathF.Sqrt(pushX * pushX + pushZ * pushZ);
         if (pushLen > pushCap)
         {
@@ -3486,7 +3492,7 @@ public class RoomServer : GameServer
             RotX = p.IsBot ? p.RenderPitch : p.RotX,
             RotY = p.IsBot ? p.LastYaw     : p.RotY,
             RotZ = p.IsBot ? p.RenderRoll  : p.RotZ,
-            GunAngle    = p.IsBot ? 0f : p.LastGunAngle,
+            GunAngle    = p.IsBot ? p.CurrentGunAngle : p.LastGunAngle,
             TurretAngle = p.IsBot ? p.CurrentTurretAngle : p.TowerRotY,
             CruiseGrade = 0,
             SlideSpeedX = 0, SlideSpeedY = 0, SlideSpeedZ = 0,
@@ -5489,6 +5495,7 @@ public class RoomServer : GameServer
         bot.CurrentSpeedMps     = 0f;
         bot.HullAngularVel      = 0f;
         bot.TurretAngularVel    = 0f;
+        bot.CurrentGunAngle     = 0f;
         bot.SmoothedSteerOffset = 0f;
         bot.TiltInit            = false;
         bot.NavPath             = null;
@@ -6310,7 +6317,8 @@ public class RoomServer : GameServer
 
             // ── turret / casemate traverse + gun alignment ────────────────────
             float desiredLocalTurret = 0f;
-            float gunAngle           = 0f;
+            float desiredGunAngle    = 0f;
+            bool  gunWithinVertLimit = true;
             if (nearestEnemy != null)
             {
                 float tdx = nearestEnemy.PosX - bot.PosX;
@@ -6319,11 +6327,6 @@ public class RoomServer : GameServer
                 desiredLocalTurret = NormalizeAngle180(enemyYaw - yaw);
                 if (!prof.Turreted)
                     desiredLocalTurret = Math.Clamp(desiredLocalTurret, -CasemateMaxArcDeg, CasemateMaxArcDeg);
-
-                float horiz = MathF.Sqrt(tdx * tdx + tdz * tdz);
-                float dy    = nearestEnemy.PosY - bot.PosY;
-                gunAngle = -MathF.Atan2(dy, MathF.Max(horiz, 0.1f)) * (180f / MathF.PI);
-                gunAngle = Math.Clamp(gunAngle, -18f, 8f);
             }
             else if (prof.Turreted)
             {
@@ -6362,10 +6365,33 @@ public class RoomServer : GameServer
                 bot.CurrentTurretAngle = Math.Clamp(bot.CurrentTurretAngle, -CasemateMaxArcDeg, CasemateMaxArcDeg);
             float turretAngle = bot.CurrentTurretAngle;
 
+            // Compute hull-tilt-compensated local gun elevation along the actual turret heading,
+            // smoothly traversed at realistic gun elevation speed so the barrel never snaps into the sky.
+            if (nearestEnemy != null)
+            {
+                float tdx = nearestEnemy.PosX - bot.PosX;
+                float tdz = nearestEnemy.PosZ - bot.PosZ;
+                float horiz = MathF.Sqrt(tdx * tdx + tdz * tdz);
+                var elev = ComputeBotGunElevation(bot.PosY, nearestEnemy.PosY, horiz, slopePitch, slopeRoll, turretAngle);
+                desiredGunAngle    = elev.ClampedLocalGun;
+                gunWithinVertLimit = elev.WithinLimits;
+            }
+            else
+            {
+                // When idle/scanning, keep barrel level with the horizon (clamped to gun limits).
+                float turretRad = turretAngle * (MathF.PI / 180f);
+                float hullPitchAlongGun = slopePitch * MathF.Cos(turretRad) - slopeRoll * MathF.Sin(turretRad);
+                desiredGunAngle = Math.Clamp(-hullPitchAlongGun, -15f, 8f);
+            }
+            float maxGunStep = 28f * safeDt;
+            float gunDelta   = desiredGunAngle - bot.CurrentGunAngle;
+            bot.CurrentGunAngle = Math.Clamp(bot.CurrentGunAngle + Math.Clamp(gunDelta, -maxGunStep, maxGunStep), -15f, 8f);
+            float gunAngle = bot.CurrentGunAngle;
+
             // ── fire on cooldown ───────────────────────────────────────────────
             // A bot fires only at an enemy its team actually SEES AND that its gun barrel
-            // is actually aimed at (no shooting sideways/backwards from casemate TDs or
-            // mid-traverse turrets).
+            // is actually aimed at both horizontally AND vertically (no shooting sideways,
+            // backwards, or when the barrel is pitched up into the sky above the target).
             float shootRange = isDefenseAttacker ? engageRadius : fireStopRange * 1.35f;
             var realTarget = nearestEnemy;
             float aimSec  = bot.AimTargetGuid != 0 ? (float)(DateTime.UtcNow - bot.AimStartTime).TotalSeconds : 0f;
@@ -6378,7 +6404,8 @@ public class RoomServer : GameServer
                 float aimErr = MathF.Abs(NormalizeAngle180(tgtYaw - gunWorldYaw));
                 float maxErr = prof.Turreted ? 8f : 5f;
                 bool insideCasemateArc = prof.Turreted || MathF.Abs(NormalizeAngle180(tgtYaw - yaw)) <= CasemateMaxArcDeg;
-                gunAimed = aimErr <= maxErr && insideCasemateArc;
+                bool verticalAligned = gunWithinVertLimit && MathF.Abs(bot.CurrentGunAngle - desiredGunAngle) <= 4.5f;
+                gunAimed = aimErr <= maxErr && insideCasemateArc && verticalAligned;
             }
             bool canShoot = realTarget != null && reacted && gunAimed && Distance2D(bot, realTarget) < shootRange;
             if (canShoot && (nowUtc - bot.LastFireTime).TotalSeconds > botReload)
@@ -6479,11 +6506,14 @@ public class RoomServer : GameServer
         float aimX = target.PosX + target.SpeedX * flightSec * lead;
         float aimZ = target.PosZ + target.SpeedZ * flightSec * lead;
 
-        float fireStartX = bot.PosX, fireStartY = bot.PosY + 1f, fireStartZ = bot.PosZ;
+        float fireStartX = bot.PosX, fireStartY = bot.PosY + 1.55f, fireStartZ = bot.PosZ;
         float tgtBearing = MathF.Atan2(target.PosX - fireStartX, target.PosZ - fireStartZ) * (180f / MathF.PI);
         float leadYaw    = MathF.Atan2(aimX - fireStartX, aimZ - fireStartZ) * (180f / MathF.PI);
         float gunWorldYaw = bot.LastYaw + bot.CurrentTurretAngle;
         if (MathF.Abs(NormalizeAngle180(tgtBearing - gunWorldYaw)) > (bot.Profile.Turreted ? 10f : 6f))
+            return false;
+        var fireElev = ComputeBotGunElevation(bot.PosY, target.PosY, dist, bot.RenderPitch, bot.RenderRoll, bot.CurrentTurretAngle);
+        if (!fireElev.WithinLimits || MathF.Abs(bot.CurrentGunAngle - fireElev.ClampedLocalGun) > 5.0f)
             return false;
         if (!bot.Profile.Turreted)
         {
@@ -6679,22 +6709,53 @@ public class RoomServer : GameServer
         float targetSpeed = dirSign > 0 ? player.MaxForwardSpeedMps
                           : dirSign < 0 ? -player.MaxBackSpeedMps : 0f;
 
-        // Smooth ramming / collision damping:
-        // Previously the server ignored MoveState (1=ColliderStatic, 2=ColliderTank, 3=MoveTank)
-        // and echoed full MaxForwardSpeedMps back into the client while holding W, which forced
-        // Unity's TankColliderHandler to violently kick the tank backward every tick (jerking).
+        // ── Slope / hill physics: slow down climbing uphill, accelerate rolling downhill ──
         float yawRad = move.RotY * (MathF.PI / 180f);
         float fwdX = MathF.Sin(yawRad);
         float fwdZ = MathF.Cos(yawRad);
+        float pitchDeg = NormalizeAngle180(move.RotX); // Unity: negative = nose UP, positive = nose DOWN
+        float slopeGrade = 0f; // > 0 means climbing UPHILL along movement direction; < 0 means going DOWNHILL
+        if (dirSign != 0)
+        {
+            float pitchGrade = -MathF.Sin(pitchDeg * (MathF.PI / 180f)) * dirSign;
+            if (player.Room != null && TerrainHeightmaps.ByMap.ContainsKey(player.Room.MapId)
+                && !TrySampleBridgeDeck(player.Room.MapId, move.PosX, move.PosZ, out _))
+            {
+                float mX = fwdX * dirSign;
+                float mZ = fwdZ * dirSign;
+                float hAhead  = SampleHeight(player.Room, move.PosX + mX * 4.5f, move.PosZ + mZ * 4.5f);
+                float hBehind = SampleHeight(player.Room, move.PosX - mX * 2.0f, move.PosZ - mZ * 2.0f);
+                float hmGrade = Math.Clamp((hAhead - hBehind) / 6.5f, -0.65f, 0.65f);
+                if (MathF.Abs(pitchGrade) > 0.02f)
+                {
+                    slopeGrade = (MathF.Sign(hmGrade) == MathF.Sign(pitchGrade) && MathF.Abs(hmGrade) > MathF.Abs(pitchGrade))
+                        ? (0.70f * pitchGrade + 0.30f * hmGrade)
+                        : pitchGrade;
+                }
+                else
+                {
+                    slopeGrade = hmGrade;
+                }
+                slopeGrade = Math.Clamp(slopeGrade, -0.65f, 0.65f);
+            }
+            else
+            {
+                slopeGrade = Math.Clamp(pitchGrade, -0.65f, 0.65f);
+            }
+            targetSpeed *= ComputeSlopeSpeedMultiplier(slopeGrade);
+        }
+
+        // Smooth ramming / collision damping (NO magnetic suction & instant reverse unstick):
         bool contactTankPressingInto = false;
+        bool contactTankNearby = false;
         bool contactStatic = move.MoveState == 1;
         float pushCapMps = float.MaxValue;
 
-        if (player.Room != null && dirSign != 0)
+        if (player.Room != null)
         {
             float moveDirX = fwdX * dirSign;
             float moveDirZ = fwdZ * dirSign;
-            const float contactRadius = SolidTankSpacing + 1.3f;
+            const float contactRadius = SolidTankSpacing + 1.2f;
             float r2 = contactRadius * contactRadius;
             foreach (var other in player.Room.Players.Values)
             {
@@ -6704,13 +6765,16 @@ public class RoomServer : GameServer
                 float oz = other.PosZ - player.PosZ;
                 float d2 = ox * ox + oz * oz;
                 if (d2 >= r2) continue;
+                contactTankNearby = true;
+                if (dirSign == 0) continue;
                 float d = MathF.Sqrt(MathF.Max(d2, 0.001f));
                 float toward = (ox / d) * moveDirX + (oz / d) * moveDirZ;
-                if (toward > 0.25f)
+                if (toward > 0.20f)
                 {
                     contactTankPressingInto = true;
                     float weightRatio = Math.Clamp((float)Math.Max(1, player.MaxHp) / Math.Max(1, other.MaxHp), 0.25f, 1.5f);
-                    float cap = other.IsDead ? 0.6f : Math.Clamp(2.2f * weightRatio, 0.7f, 3.2f);
+                    // Tight push cap keeps BoxColliders from burying into each other ("suction")
+                    float cap = other.IsDead ? 0.0f : (weightRatio > 1.15f ? 0.9f : 0.25f);
                     if (cap < pushCapMps) pushCapMps = cap;
                 }
             }
@@ -6749,10 +6813,16 @@ public class RoomServer : GameServer
 
         if (!staticBlockingMove && contactTankPressingInto)
         {
-            float cap = pushCapMps < float.MaxValue ? pushCapMps : 2.2f;
+            float cap = pushCapMps < float.MaxValue ? pushCapMps : 0.4f;
             targetSpeed = Math.Clamp(targetSpeed, -cap, cap);
             if (MathF.Abs(player.CurrentSpeedMps) > cap)
-                player.CurrentSpeedMps = Math.Clamp(player.CurrentSpeedMps * 0.55f, -cap, cap);
+                player.CurrentSpeedMps = Math.Clamp(player.CurrentSpeedMps * 0.30f, -cap, cap);
+        }
+        else if (contactTankNearby && dirSign != 0 && !contactTankPressingInto)
+        {
+            // Pulling/reversing AWAY from a tank — zero any residual forward speed into it so escape is instant!
+            if (MathF.Sign(player.CurrentSpeedMps) == -dirSign)
+                player.CurrentSpeedMps = 0f;
         }
 
         var   now  = DateTime.UtcNow;
@@ -6762,20 +6832,35 @@ public class RoomServer : GameServer
         player.LastDictateTime = now;
 
         bool backingOutOfWall = contactStatic && dirSign != 0 && dirSign == -player.StaticCollideDirSign;
+        bool pullingAwayFromTank = contactTankNearby && dirSign != 0 && !contactTankPressingInto;
+        bool gravitySlowingUphill = dirSign != 0 && slopeGrade > 0.03f
+                                    && MathF.Abs(player.CurrentSpeedMps) > MathF.Abs(targetSpeed) + 0.05f;
+        float baseAccelTime = MathF.Abs(targetSpeed) > 0.01f ? 3.0f : 1.0f;
+        if (dirSign != 0 && !backingOutOfWall && !pullingAwayFromTank)
+        {
+            if (gravitySlowingUphill) baseAccelTime = Math.Clamp(1.6f - slopeGrade * 1.8f, 0.75f, 1.5f);
+            else if (slopeGrade > 0.03f) baseAccelTime *= (1f + slopeGrade * 2.2f);
+            else if (slopeGrade < -0.03f) baseAccelTime *= Math.Clamp(1f + slopeGrade * 0.9f, 0.55f, 1f);
+        }
         float accelDist = MathF.Abs(targetSpeed) > 0.01f ? MathF.Abs(targetSpeed) : player.MaxForwardSpeedMps;
-        float accelTime = backingOutOfWall ? 0.35f
-                        : (contactTankPressingInto || staticBlockingMove) ? 0.45f
-                        : (MathF.Abs(targetSpeed) > 0.01f ? 3.0f : 1.0f);
+        float accelTime = (backingOutOfWall || pullingAwayFromTank) ? 0.30f
+                        : (contactTankPressingInto || staticBlockingMove) ? 0.35f
+                        : baseAccelTime;
         float accel     = MathF.Max(1f, accelDist) / accelTime;
         if (player.CurrentSpeedMps < targetSpeed)
             player.CurrentSpeedMps = Math.Min(targetSpeed, player.CurrentSpeedMps + accel * dt);
         else if (player.CurrentSpeedMps > targetSpeed)
             player.CurrentSpeedMps = Math.Max(targetSpeed, player.CurrentSpeedMps - accel * dt);
 
-        float velX   = fwdX * player.CurrentSpeedMps;
-        float velZ   = fwdZ * player.CurrentSpeedMps;
+        // Align 3D velocity vector with hull pitch so client Vector3.Dot(TankVelocity, _tankForward)
+        // preserves exact uphill/downhill speed on slopes.
+        float pitchRad = Math.Clamp(pitchDeg, -35f, 35f) * (MathF.PI / 180f);
+        float cosPitch = MathF.Cos(pitchRad);
+        float velX   = fwdX * cosPitch * player.CurrentSpeedMps;
+        float velY   = -MathF.Sin(pitchRad) * player.CurrentSpeedMps;
+        float velZ   = fwdZ * cosPitch * player.CurrentSpeedMps;
         player.SpeedX = velX;
-        player.SpeedY = 0f;
+        player.SpeedY = velY;
         player.SpeedZ = velZ;
         player.TowerRotY = move.TurretAngle;
         player.LastGunAngle = move.GunAngle;
@@ -6786,7 +6871,7 @@ public class RoomServer : GameServer
         {
             PlayerGuid  = session.PlayerGUID,
             DictateInfo = move.DictateInfo,
-            SpeedX = velX, SpeedY = 0, SpeedZ = velZ,
+            SpeedX = velX, SpeedY = velY, SpeedZ = velZ,
             PosX = move.PosX, PosY = move.PosY, PosZ = move.PosZ,
             RotX = move.RotX, RotY = move.RotY, RotZ = move.RotZ,
             GunAngle    = move.GunAngle,
@@ -6800,15 +6885,41 @@ public class RoomServer : GameServer
             BroadcastBotMove(player.Room, player, fullMove, excludeGuid: player.PlayerGUID);
     }
 
-    internal static (int EnemyDamage, int SelfDamage) ComputeRamDamage(int attackerMaxHp, int targetMaxHp, float relSpeedMps)
+    internal static float ComputeSlopeSpeedMultiplier(float slopeGrade)
     {
-        if (relSpeedMps < 2.2f) return (0, 0);
-        float speedFactor = Math.Clamp((relSpeedMps - 1.5f) / 10f, 0.12f, 1.8f);
+        if (slopeGrade > 0.03f)
+            return Math.Clamp(1f - (slopeGrade - 0.03f) * 1.45f, 0.38f, 1f);
+        if (slopeGrade < -0.03f)
+            return Math.Clamp(1f + (-slopeGrade - 0.03f) * 1.10f, 1f, 1.38f);
+        return 1f;
+    }
+
+    internal static (float DesiredLocalGun, float ClampedLocalGun, bool WithinLimits) ComputeBotGunElevation(
+        float botPosY, float enemyPosY, float horizDist,
+        float slopePitchDeg, float slopeRollDeg, float turretAngleDeg,
+        float minGunUp = -15f, float maxGunDown = 8f)
+    {
+        // Gun breech sits ~1.55 m above bot tracks; target center-of-mass sits ~1.05 m above enemy tracks.
+        // Client GunSyncData.CurAngle convention: negative = barrel UP (LimitUp), positive = barrel DOWN (LimitDown).
+        float dy = (enemyPosY + 1.05f) - (botPosY + 1.55f);
+        float worldGunPitch = -MathF.Atan2(dy, MathF.Max(horizDist, 2.5f)) * (180f / MathF.PI);
+        float turretRad = turretAngleDeg * (MathF.PI / 180f);
+        float hullPitchAlongGun = slopePitchDeg * MathF.Cos(turretRad) - slopeRollDeg * MathF.Sin(turretRad);
+        float desiredLocal = worldGunPitch - hullPitchAlongGun;
+        float clamped = Math.Clamp(desiredLocal, minGunUp, maxGunDown);
+        bool withinLimits = MathF.Abs(desiredLocal - clamped) <= 3.5f;
+        return (desiredLocal, clamped, withinLimits);
+    }
+
+    internal static (int EnemyDamage, int SelfDamage) ComputeRamDamage(int attackerMaxHp, int targetMaxHp, float closingSpeedMps)
+    {
+        if (closingSpeedMps < 3.2f) return (0, 0);
+        float speedFactor = Math.Clamp((closingSpeedMps - 2.2f) / 10f, 0.12f, 1.6f);
         float massRatio = Math.Clamp((float)Math.Max(200, attackerMaxHp) / Math.Max(200, targetMaxHp), 0.35f, 2.4f);
-        int baseHit = (int)MathF.Round(Math.Max(200, targetMaxHp) * 0.09f * speedFactor * massRatio);
-        int enemyDmg = Math.Clamp(baseHit, 10, Math.Max(15, (int)(targetMaxHp * 0.32f)));
-        int selfRaw = (int)MathF.Round(Math.Max(200, attackerMaxHp) * 0.045f * speedFactor / massRatio);
-        int selfDmg = Math.Clamp(selfRaw, 5, Math.Max(10, (int)(attackerMaxHp * 0.18f)));
+        int baseHit = (int)MathF.Round(Math.Max(200, targetMaxHp) * 0.085f * speedFactor * massRatio);
+        int enemyDmg = Math.Clamp(baseHit, 10, Math.Max(15, (int)(targetMaxHp * 0.30f)));
+        int selfRaw = (int)MathF.Round(Math.Max(200, attackerMaxHp) * 0.04f * speedFactor / massRatio);
+        int selfDmg = Math.Clamp(selfRaw, 5, Math.Max(10, (int)(attackerMaxHp * 0.16f)));
         return (enemyDmg, selfDmg);
     }
 
@@ -6821,37 +6932,40 @@ public class RoomServer : GameServer
         if (!room.Players.TryGetValue(crash.OtherTankID, out var other) || other.IsDead) return;
         if (other.Group == player.Group) return; // no friendly ram damage
 
-        float dist = Distance2D(player, other);
-        if (dist > 14f) return;
+        float dx = other.PosX - player.PosX;
+        float dz = other.PosZ - player.PosZ;
+        float dist = MathF.Sqrt(dx * dx + dz * dz);
+        if (dist > 14f || dist < 0.01f) return;
 
-        float relSpd = MathF.Abs(crash.TankRelSpd);
-        if (relSpd < 2.2f)
-        {
-            float rvx = player.SpeedX - other.SpeedX;
-            float rvz = player.SpeedZ - other.SpeedZ;
-            relSpd = MathF.Sqrt(rvx * rvx + rvz * rvz);
-        }
-        if (relSpd < 2.2f) return;
+        // Compute TRUE closing speed along the impact axis (NOT client's scalar |vA|+|vB| sum,
+        // which stays non-zero during OnCollisionStay and caused continuous HP drain!).
+        float ux = dx / dist, uz = dz / dist;
+        float closingSpd = (player.SpeedX - other.SpeedX) * ux + (player.SpeedZ - other.SpeedZ) * uz;
+        if (closingSpd < 3.2f) return;
 
         var now = DateTime.UtcNow;
         lock (player.CrashLock)
         {
             if (player.LastCrashTimeByTarget.TryGetValue(other.PlayerGUID, out var prev)
-                && (now - prev).TotalSeconds < 0.55)
+                && (now - prev).TotalSeconds < 2.0)
                 return;
             player.LastCrashTimeByTarget[other.PlayerGUID] = now;
         }
 
-        var (enemyDmg, selfDmg) = ComputeRamDamage(player.MaxHp, other.MaxHp, relSpd);
-        if (enemyDmg > 0)
-        {
-            ResolveHit(room, player, other,
-                player.CurrentShellId, 0,
-                other.PosX, other.PosY + 0.8f, other.PosZ,
-                0, 1, 0, 2, 0,
-                clientConfirmedPen: true, fixedDamage: enemyDmg);
-        }
-        if (selfDmg > 0 && !player.IsDead && relSpd >= 4.0f)
+        var (enemyDmg, selfDmg) = ComputeRamDamage(player.MaxHp, other.MaxHp, closingSpd);
+        if (enemyDmg <= 0) return;
+
+        // Absorb collision momentum immediately so tanks thud once instead of grinding together
+        player.CurrentSpeedMps *= 0.2f;
+        player.SpeedX *= 0.2f; player.SpeedZ *= 0.2f;
+        if (other.IsBot) { other.CurrentSpeedMps = 0f; other.SpeedX = 0f; other.SpeedZ = 0f; }
+
+        ResolveHit(room, player, other,
+            player.CurrentShellId, 0,
+            other.PosX, other.PosY + 0.8f, other.PosZ,
+            0, 1, 0, 2, 0,
+            clientConfirmedPen: true, fixedDamage: enemyDmg);
+        if (selfDmg > 0 && !player.IsDead && closingSpd >= 4.5f)
         {
             ResolveHit(room, other, player,
                 other.CurrentShellId, 0,
@@ -6859,7 +6973,7 @@ public class RoomServer : GameServer
                 0, 1, 0, 2, 0,
                 clientConfirmedPen: true, fixedDamage: selfDmg);
         }
-        Console.WriteLine($"[RS] Ramming: {player.PlayerGUID} -> {other.PlayerGUID} relSpd={relSpd:F1} enemyDmg={enemyDmg} selfDmg={selfDmg}");
+        Console.WriteLine($"[RS] Ramming: {player.PlayerGUID} -> {other.PlayerGUID} closingSpd={closingSpd:F1} enemyDmg={enemyDmg} selfDmg={selfDmg}");
     }
 
     private void HandleTankMove(GameSession session, PK_CR_SelfTankMove move)
@@ -8185,10 +8299,15 @@ public class RoomServer : GameServer
             // 0=Success(pen mark), 1=Fail(non-pen mark), 4=JumpBullet(ricochet spark)
             ShellResult = shellResult,
         });
-        target.Session.Send(new PK_RC_BeHited
-        {
-            AttackerGUID = attacker.PlayerGUID, HitType = shellResult, ShellId = (byte)shellID,
-        });
+        if (!target.IsBot && target.Session != null)
+            try
+            {
+                target.Session.Send(new PK_RC_BeHited
+                {
+                    AttackerGUID = attacker.PlayerGUID, HitType = shellResult, ShellId = (byte)shellID,
+                });
+            }
+            catch { }
         BroadcastToRoom(room, new PK_RC_SynHP
         {
             AttackerGUID = attacker.PlayerGUID, PlayerGUID = target.PlayerGUID,
@@ -8759,11 +8878,34 @@ public class RoomServer : GameServer
 
             // v16 (баг 3): вкладка «Результат команды» — ВСЕ участники боя, включая
             // ботов. Side: 0 = сторона получателя пакета, 1 = противник.
-            foreach (var q in room.Players.Values)
+            // ВАЖНО: поле Title — это БИТОВАЯ МАСКА наград (EPlayerTitle), а НЕ тир танка!
+            //   1 = Killer (ACE), 2 = MVP, 4 = DamageMost (!), 8 = Commander (звезда генерала).
+            var allParticipants = room.Players.Values.ToList();
+            long mvpGuid = allParticipants
+                .Where(x => (result == 2 || x.Group == result) && (x.TotalDamage > 0 || x.KillCount > 0))
+                .OrderByDescending(x => x.TotalDamage + x.KillCount * 400)
+                .FirstOrDefault()?.PlayerGUID ?? 0;
+            long topKillerGuid = allParticipants
+                .Where(x => x.KillCount > 0)
+                .OrderByDescending(x => x.KillCount)
+                .ThenByDescending(x => x.TotalDamage)
+                .FirstOrDefault()?.PlayerGUID ?? 0;
+            long topDamageGuid = allParticipants
+                .Where(x => x.TotalDamage > 0)
+                .OrderByDescending(x => x.TotalDamage)
+                .FirstOrDefault()?.PlayerGUID ?? 0;
+
+            foreach (var q in allParticipants)
             {
-                var qTank = _gameTables.GetTank(q.VehicleId);
-                int qExp  = (int)(50 + q.TotalDamage * 0.06f + q.KillCount * 60);
-                int qSil  = (int)(300 + q.TotalDamage * 1.5f + q.KillCount * 400);
+                bool isSelfRow = q.PlayerGUID == p.PlayerGUID;
+                int qExp  = isSelfRow ? exp   : (int)(50 + q.TotalDamage * 0.06f + q.KillCount * 60);
+                int qSil  = isSelfRow ? gross : (int)(300 + q.TotalDamage * 1.5f + q.KillCount * 400);
+                int titleMask = 0;
+                if (q.PlayerGUID == topKillerGuid && topKillerGuid != 0) titleMask |= 1; // EPlayerTitle_Killer (ACE)
+                if (q.PlayerGUID == mvpGuid       && mvpGuid != 0)       titleMask |= 2; // EPlayerTitle_MVP
+                if (q.PlayerGUID == topDamageGuid && topDamageGuid != 0) titleMask |= 4; // EPlayerTitle_DamageMost (!)
+                if (q.IsCommander)                                       titleMask |= 8; // EPlayerTitle_Commander
+
                 pkg.TeamRows.Add(new TeamResultRow
                 {
                     Guid       = q.PlayerGUID,
@@ -8775,7 +8917,7 @@ public class RoomServer : GameServer
                     Kill       = q.KillCount,
                     BaseExp    = qExp,
                     SilverCoin = qSil,
-                    Title      = qTank?.Tier ?? q.Tier,
+                    Title      = titleMask,
                     TeamGUID   = 0,
                     ExpMultiWithVip = 1.5f,
                     SilverWithVip   = (int)(qSil * 1.5f),
@@ -9423,6 +9565,7 @@ public class RoomPlayer
     public bool     CasemateAligning   { get; set; }
     // Current turret/gun local yaw relative to hull [-180..180] and traverse limits.
     public float    CurrentTurretAngle { get; set; }
+    public float    CurrentGunAngle    { get; set; }
     public float    TurretTurnDegPerSec{ get; set; } = 40f;
     public float    HullTurnDegPerSec  { get; set; } = 38f;
     // Sticky "holding position to fire" flag with hysteresis, so the bot doesn't
