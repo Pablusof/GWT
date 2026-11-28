@@ -320,11 +320,11 @@ namespace GwtCustomTanks
                 var pack = LoadTet100Pack();
                 if (pack == null) return;
 
-                // Hull
+                // Hull (hullOffset is baked into mesh vertices so VirtualSuspension keeps Hull at Y=0 without sinking!)
                 if (model.Hull != null)
                 {
                     SwapMesh(model.Hull, pack.Meshes[0]);
-                    model.Hull.localPosition = pack.HullOffset;
+                    model.Hull.localPosition = Vector3.zero;
                     model.Hull.localRotation = Quaternion.identity;
                     model.Hull.localScale = Vector3.one;
                     if (model.HullColliderCollider != null)
@@ -332,10 +332,10 @@ namespace GwtCustomTanks
                     ApplyTextureToPart(model, model.Hull, "_hullMaterial", pack.Textures[0]);
                 }
 
-                // Turret pivot & mesh
+                // Turret pivot & mesh (includes hullOffset since Hull stays at localPosition = 0)
                 if (model.BpTurret != null)
                 {
-                    model.BpTurret.localPosition = pack.TurretPivot;
+                    model.BpTurret.localPosition = pack.HullOffset + pack.TurretPivot;
                     model.BpTurret.localRotation = Quaternion.identity;
                     model.BpTurret.localScale = Vector3.one;
                 }
@@ -534,7 +534,9 @@ namespace GwtCustomTanks
                     var uvs   = new Vector2[vcount];
                     for (int i = 0; i < vcount; i++)
                     {
-                        verts[i] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                        var v = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                        if (mi == 0) v += pack.HullOffset; // bake hull height into vertices so VirtualSuspension (Y=0) never sinks the hull
+                        verts[i] = v;
                         norms[i] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
                         uvs[i]   = new Vector2(br.ReadSingle(), br.ReadSingle());
                     }
