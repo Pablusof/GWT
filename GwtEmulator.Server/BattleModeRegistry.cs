@@ -110,6 +110,7 @@ public sealed class BattleEndResult
     public int   MapId;
     public byte  ModeWire;         // серверный байт режима (0/1/2/4) — клиент конвертирует сам
     public byte  Result;           // 1=победа, 0=поражение, 2=ничья (сверено с PrizeExpMoneyShow)
+    public byte  EndReason;        // EBattleResultReason: 1=LoseKill, 2=LoseBase, 3=WinKill, 4=WinBase, 5=Draw
     public byte  LiveState;        // 1 = танк уцелел («Ваш танк не был уничтожен в бою»)
     public int   StartUnix;        // unix-время старта боя (клиент форматирует в дату)
     public int   Money, Exp, VipMoney, VipExp;

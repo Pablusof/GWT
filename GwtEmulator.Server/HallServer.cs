@@ -4955,6 +4955,7 @@ public class HallServer : GameServer
             m.VipExp      = r.VipExp;
             m.State       = r.LiveState;
             m.Result      = r.Result;
+            m.EndReason   = r.EndReason;
             m.StartSecond = r.StartUnix;
             m.TankId      = r.TankId;
             m.ShotCount   = r.ShotCount;

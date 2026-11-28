@@ -52,6 +52,11 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.3", "28 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "В итогах боя теперь корректно передаётся причина завершения (уничтожение всех врагов vs захват базы).",
+            "Очки лояльности легиона начисляются и показываются только игрокам в клане — больше не перекрывают надпись о причине победы.",
+        }),
         new("v1.5.2", "28 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
         {
             "Исправлена послебоевая статистика: значки MVP / ACE / (!) и звезда Генерала выдаются по реальным заслугам (а не по тиру танка), опыт и серебро совпадают во всех вкладках.",

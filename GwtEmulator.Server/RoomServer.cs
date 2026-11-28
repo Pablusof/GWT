@@ -8701,7 +8701,7 @@ public class RoomServer : GameServer
         }
     }
 
-    private void EndBattle(BattleRoom room, byte? explicitWinnerGroup = null)
+    private void EndBattle(BattleRoom room, byte? explicitWinnerGroup = null, bool endByBaseCapture = false)
     {
         if (room.BattleEnded) return;
         room.BattleEnded = true;
@@ -8814,8 +8814,14 @@ public class RoomServer : GameServer
 
             int netSilver = gross - repairCost - shellCost - supplyCost;
 
-            // Очки лояльности легиона: за урон и фраги, x1.5 за победу.
-            int loyal = (int)((100 + p.TotalDamage / 100f + p.KillCount * 25) * (isWin ? 1.5f : 1f));
+            // Очки лояльности легиона начисляем только участникам клана/легиона.
+            // Если игрок НЕ в клане, шлём 0 — иначе клиент перезаписывает строку
+            // причины победы («Вся техника противника уничтожена») цифрой лояльности.
+            bool inCorps = false;
+            try { inCorps = new CorpsRepository(_db).GetPlayerCorpsGUID(p.PlayerGUID).HasValue; } catch { }
+            int loyal = inCorps
+                ? (int)((100 + p.TotalDamage / 100f + p.KillCount * 25) * (isWin ? 1.5f : 1f))
+                : 0;
 
             using var cmd = _db.Connection.CreateCommand();
             cmd.CommandText = "UPDATE Accounts SET Silver = MAX(0, Silver + @silver), Experience = Experience + @exp WHERE PlayerGUID = @guid";
@@ -8840,6 +8846,13 @@ public class RoomServer : GameServer
             _modeStatsRepo?.RecordBattle(p.PlayerGUID, (int)room.GameMode,
                 p.KillCount, p.DeathCount, p.TotalDamage, p.ShootCount, p.HitCount, isWin, exp, modeScore);
 
+            // EBattleResultReason: 1=LoseKill, 2=LoseBase, 3=WinKill, 4=WinBase, 5=Draw
+            byte endReason = result == 2
+                ? (byte)5
+                : isWin
+                    ? (byte)(endByBaseCapture ? 4 : 3)
+                    : (byte)(endByBaseCapture ? 2 : 1);
+
             // ── пакет для окна «Статистика боя» (Hall дошлёт при возврате в ангар) ──
             var pkg = new BattleEndResult
             {
@@ -8847,6 +8860,7 @@ public class RoomServer : GameServer
                 MapId      = room.MapId,
                 ModeWire   = (byte)room.GameMode,
                 Result     = (byte)(result == 2 ? 2 : (isWin ? 1 : 0)),
+                EndReason  = endReason,
                 LiveState  = (byte)(p.IsDead ? 1 : 0), // 0 = выжил (battle_statistics_14), 1 = уничтожен (battle_statistics_06)
                 StartUnix  = room.StartedUnix > 0 ? room.StartedUnix : (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 Money      = gross,
