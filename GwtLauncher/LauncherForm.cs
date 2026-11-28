@@ -52,6 +52,11 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.5", "28 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "Исправлено отображение ТЭТ-100 в ангаре: лаунчер больше не затирает пропатченный Assembly-CSharp.dll старой версией при запуске.",
+            "Модуль GwtCustomTanks.dll переведён на нативный CLR 2.0 (v2.0.50727) для Unity 5.6, добавлена большая иконка (bigicon) и непрерывный ID в TechTree.",
+        }),
         new("v1.5.4", "28 ноября 2026", "НОВЫЙ ТАНК", SpaceTheme.AccentGreen, new[]
         {
             "Перенесён советский сверхтяжёлый танк X уровня ТЭТ-100 (ID 211) из «Мира Танков» с оригинальной 3D-моделью, DXT1-текстурами и иконкой.",

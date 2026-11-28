@@ -136,6 +136,14 @@ public static class UpdaterService
                     need = false;
                     actualHash = entry.Sha256;
                 }
+                else if (entry.Path.Equals("Tank_Data/Managed/Assembly-CSharp.dll", StringComparison.OrdinalIgnoreCase)
+                         && fi.Length > 0
+                         && File.Exists(Path.Combine(gameDir, "Tank_Data", "Managed", "GwtCustomTanks.dll")))
+                {
+                    // Preserve locally patched Assembly-CSharp.dll when custom tank mod (GwtCustomTanks.dll) is installed.
+                    need = false;
+                    actualHash = entry.Sha256;
+                }
                 else if (fi.Length == entry.Size)
                 {
                     if (!forceFullHashCheck

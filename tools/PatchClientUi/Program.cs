@@ -38,8 +38,9 @@ internal static class Program
             var cull = tsl.Methods.First(x => x.Name == "UpdateVisibleButtons");
             var dc = m.Types.First(t => t.Name == "DeathCamera");
             var upd = dc.Methods.First(x => x.Name == "UpdateDeath");
-            Console.WriteLine($"Verified DLL: marker={hasMarker}, EnterHallShow.IL={enterShow.Body.Instructions.Count}, UpdateVisibleButtons.IL={cull.Body.Instructions.Count}, UpdateDeath.IL={upd.Body.Instructions.Count}");
-            return hasMarker ? 0 : 2;
+            bool hasCustomRef = m.AssemblyReferences.Any(r => r.Name == "GwtCustomTanks");
+            Console.WriteLine($"Verified DLL: marker={hasMarker}, customTanks={hasCustomRef}, EnterHallShow.IL={enterShow.Body.Instructions.Count}, UpdateVisibleButtons.IL={cull.Body.Instructions.Count}, UpdateDeath.IL={upd.Body.Instructions.Count}");
+            return (hasMarker && hasCustomRef) ? 0 : 2;
         }
 
         if (!File.Exists(bakPath))
@@ -553,6 +554,28 @@ internal static class Program
 
         var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(managedDir);
+
+        // Downgrade GwtCustomTanks.dll metadata header to CLR 2.0 (v2.0.50727) so Unity 5.6 Mono 2.0 loads it natively
+        {
+            using var fixAsm = AssemblyDefinition.ReadAssembly(customDll, new ReaderParameters { AssemblyResolver = resolver });
+            if (fixAsm.MainModule.Runtime != TargetRuntime.Net_2_0)
+            {
+                fixAsm.MainModule.Runtime = TargetRuntime.Net_2_0;
+                // Remove TargetFrameworkAttribute (4.5) if present so Mono 2.0 never balks
+                for (int i = fixAsm.CustomAttributes.Count - 1; i >= 0; i--)
+                {
+                    if (fixAsm.CustomAttributes[i].AttributeType.Name == "TargetFrameworkAttribute")
+                        fixAsm.CustomAttributes.RemoveAt(i);
+                }
+                string tmpCustom = customDll + ".net20.tmp";
+                fixAsm.Write(tmpCustom);
+                fixAsm.Dispose();
+                File.Copy(tmpCustom, customDll, overwrite: true);
+                File.Delete(tmpCustom);
+                Console.WriteLine("Retargeted GwtCustomTanks.dll PE runtime header to CLR 2.0 (v2.0.50727) for Unity 5.6.");
+            }
+        }
+
         using var customAsm = AssemblyDefinition.ReadAssembly(customDll, new ReaderParameters { AssemblyResolver = resolver });
         var modType = customAsm.MainModule.Types.First(t => t.FullName == "GwtCustomTanks.CustomTankMod");
 

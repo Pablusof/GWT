@@ -192,6 +192,7 @@ namespace GwtCustomTanks
                         v.name = "t_vehicle_name_TET100";
                         v.description = "t_vehicle_desc_TET100";
                         v.icon = Tet100IconId.ToString();
+                        SetFieldIfExists(v, "bigicon", Tet100IconId.ToString());
                         v.level = 10;
                         v.type = 3; // Heavy
                         v.nation = 1; // USSR
@@ -222,14 +223,24 @@ namespace GwtCustomTanks
                 {
                     var dic = GetPrivateField<Dictionary<int, Table_Techtree_ussr>>(mgr, "_techTreeDic");
                     Table_Techtree_ussr donor;
-                    if (dic != null && !dic.ContainsKey(Tet100TechId) && dic.TryGetValue(DonorTechId, out donor))
+                    if (dic != null && dic.TryGetValue(DonorTechId, out donor))
                     {
-                        var tt = CloneFields(donor);
-                        tt.id = Tet100TechId;
-                        tt.vehicleID = Tet100VehicleId;
-                        tt.icon = Tet100IconId.ToString();
-                        SetFieldIfExists(tt, "module_start_id", Tet100ResId);
-                        dic[Tet100TechId] = tt;
+                        bool exists = false;
+                        foreach (var kv in dic)
+                        {
+                            if (kv.Value != null && kv.Value.vehicleID == Tet100VehicleId) { exists = true; break; }
+                        }
+                        if (!exists)
+                        {
+                            int nextId = 1;
+                            while (dic.ContainsKey(nextId)) nextId++;
+                            var tt = CloneFields(donor);
+                            tt.id = nextId;
+                            tt.vehicleID = Tet100VehicleId;
+                            tt.icon = Tet100IconId.ToString();
+                            SetFieldIfExists(tt, "module_start_id", Tet100ResId);
+                            dic[nextId] = tt;
+                        }
                     }
                 }
                 else if (tableName == "module_research")
@@ -261,6 +272,7 @@ namespace GwtCustomTanks
             mr.id = Tet100ResId;
             mr.vehicle = Tet100VehicleId;
             mr.node_id = 1;
+            SetFieldIfExists(mr, "type_id", Tet100VehicleId);
             SetFieldIfExists(mr, "part_id", Tet100VehicleId);
             arr[Tet100ResId] = mr;
         }
