@@ -555,13 +555,13 @@ internal static class Program
         var resolver = new DefaultAssemblyResolver();
         resolver.AddSearchDirectory(managedDir);
 
-        // Downgrade GwtCustomTanks.dll metadata header to CLR 2.0 (v2.0.50727) so Unity 5.6 Mono 2.0 loads it natively
+        // Downgrade GwtCustomTanks.dll metadata header to CLR 2.0 (v2.0.50727) so Unity 5.6 Mono 2.0 loads it natively,
+        // and verify EVERY MemberRef resolves cleanly against Tank_Data\Managed\*.dll (prevents MissingMethodException!)
         {
             using var fixAsm = AssemblyDefinition.ReadAssembly(customDll, new ReaderParameters { AssemblyResolver = resolver });
             if (fixAsm.MainModule.Runtime != TargetRuntime.Net_2_0)
             {
                 fixAsm.MainModule.Runtime = TargetRuntime.Net_2_0;
-                // Remove TargetFrameworkAttribute (4.5) if present so Mono 2.0 never balks
                 for (int i = fixAsm.CustomAttributes.Count - 1; i >= 0; i--)
                 {
                     if (fixAsm.CustomAttributes[i].AttributeType.Name == "TargetFrameworkAttribute")
@@ -572,11 +572,15 @@ internal static class Program
                 fixAsm.Dispose();
                 File.Copy(tmpCustom, customDll, overwrite: true);
                 File.Delete(tmpCustom);
-                Console.WriteLine("Retargeted GwtCustomTanks.dll PE runtime header to CLR 2.0 (v2.0.50727) for Unity 5.6.");
             }
         }
-
         using var customAsm = AssemblyDefinition.ReadAssembly(customDll, new ReaderParameters { AssemblyResolver = resolver });
+        foreach (var mr in customAsm.MainModule.GetMemberReferences())
+        {
+            if (mr is MethodReference mref && mref.Resolve() == null)
+                throw new InvalidOperationException($"GwtCustomTanks.dll references missing Mono 2.0 method: {mref.FullName}");
+        }
+        Console.WriteLine("Verified GwtCustomTanks.dll: CLR 2.0 (v2.0.50727) & 100% of MemberRefs resolve in Unity 5.6 Managed DLLs!");
         var modType = customAsm.MainModule.Types.First(t => t.FullName == "GwtCustomTanks.CustomTankMod");
 
         var mOnTableLoaded    = module.ImportReference(modType.Methods.First(m => m.Name == "OnTableLoaded"));

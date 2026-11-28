@@ -257,7 +257,7 @@ namespace GwtCustomTanks
         private static void InjectModuleResearch(GameTableMgr mgr)
         {
             var fi = typeof(GameTableMgr).GetField("_modulesResearchArray", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (fi == null) return;
+            if (object.ReferenceEquals(fi, null)) return;
             var arr = fi.GetValue(mgr) as Table_Module_research[];
             if (arr == null || DonorResId >= arr.Length || arr[DonorResId] == null) return;
             if (arr.Length <= Tet100ResId)
@@ -475,7 +475,7 @@ namespace GwtCustomTanks
             rdr.sharedMaterial = mat;
 
             var fi = typeof(TankModel).GetField(matFieldName, BindingFlags.Instance | BindingFlags.NonPublic);
-            if (fi != null) fi.SetValue(model, mat);
+            if (!object.ReferenceEquals(fi, null)) fi.SetValue(model, mat);
         }
 
         private static void HideWheels(List<Transform> wheels)
@@ -586,7 +586,7 @@ namespace GwtCustomTanks
         private static T GetPrivateField<T>(object obj, string fieldName) where T : class
         {
             var fi = obj.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            return fi != null ? fi.GetValue(obj) as T : null;
+            return !object.ReferenceEquals(fi, null) ? fi.GetValue(obj) as T : null;
         }
 
         private static T CloneFields<T>(T src) where T : new()
@@ -604,10 +604,10 @@ namespace GwtCustomTanks
         private static void SetFieldIfExists(object obj, string fieldName, object value)
         {
             var fi = obj.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (fi != null && !fi.IsInitOnly)
+            if (!object.ReferenceEquals(fi, null) && !fi.IsInitOnly)
             {
-                if (fi.FieldType == typeof(int) && value is float) value = (int)(float)value;
-                else if (fi.FieldType == typeof(float) && value is int) value = (float)(int)value;
+                if (object.ReferenceEquals(fi.FieldType, typeof(int)) && value is float) value = (int)(float)value;
+                else if (object.ReferenceEquals(fi.FieldType, typeof(float)) && value is int) value = (float)(int)value;
                 fi.SetValue(obj, value);
             }
         }
