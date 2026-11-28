@@ -2900,6 +2900,9 @@ public class RoomServer : GameServer
         }
         player.MaxForwardSpeedMps = attrs[2]; // already in m/s (converted in BuildTankAttributes)
         player.MaxBackSpeedMps    = attrs[3];
+        player.EnginePowerHp      = attrs.Length > 1 && attrs[1] > 10f ? attrs[1] : 700f;
+        player.TankWeightKg       = attrs.Length > 51 && attrs[51] > 2000f ? attrs[51] : 40000f;
+        player.TerrainResistance  = attrs.Length > 5 && attrs[5] > 0.2f ? attrs[5] : 1.0f;
         // Per-tank vision: the player spots at their OWN tank's view range (upgraded turret +
         // crew vision bonus) so bots do not consistently out-spot the human player.
         float rawView = attrs.Length > 20 && attrs[20] > 0f ? attrs[20]
@@ -3797,6 +3800,9 @@ public class RoomServer : GameServer
         ph.CurHp = ph.MaxHp;
         ph.MaxForwardSpeedMps = attrs[2];
         ph.MaxBackSpeedMps    = attrs[3];
+        ph.EnginePowerHp      = attrs.Length > 1 && attrs[1] > 10f ? attrs[1] : 700f;
+        ph.TankWeightKg       = attrs.Length > 51 && attrs[51] > 2000f ? attrs[51] : 40000f;
+        ph.TerrainResistance  = attrs.Length > 5 && attrs[5] > 0.2f ? attrs[5] : 1.0f;
 
         var roomTank = new RoomMainTankData
         {
@@ -6923,27 +6929,70 @@ public class RoomServer : GameServer
         }
 
         var   now  = DateTime.UtcNow;
-        float rawDt = player.LastDictateTime == default ? 0.1f
+        float rawDt = player.LastDictateTime == default ? 0.12f
                       : (float)(now - player.LastDictateTime).TotalSeconds;
         float dt   = Math.Clamp(rawDt, 0f, 0.5f);
         player.LastDictateTime = now;
 
         bool backingOutOfWall = contactStatic && dirSign != 0 && dirSign == -player.StaticCollideDirSign;
         bool pullingAwayFromTank = contactTankNearby && dirSign != 0 && !contactTankPressingInto;
-        bool gravitySlowingUphill = dirSign != 0 && slopeGrade > 0.03f
-                                    && MathF.Abs(player.CurrentSpeedMps) > MathF.Abs(targetSpeed) + 0.05f;
-        float baseAccelTime = MathF.Abs(targetSpeed) > 0.01f ? 3.0f : 1.0f;
+        bool isTurningWhileMoving = dirSign != 0 && move.DictateInfo >= 7;
+
+        // Avoid a large first-tick jump when the player presses W/S after standing still:
+        // cap the initial throttle step to one client dictate cadence (0.12s) and ramp engine spool-up smoothly.
         if (dirSign != 0 && !backingOutOfWall && !pullingAwayFromTank)
         {
-            if (gravitySlowingUphill) baseAccelTime = Math.Clamp(1.6f - slopeGrade * 1.8f, 0.75f, 1.5f);
-            else if (slopeGrade > 0.03f) baseAccelTime *= (1f + slopeGrade * 2.2f);
-            else if (slopeGrade < -0.03f) baseAccelTime *= Math.Clamp(1f + slopeGrade * 0.9f, 0.55f, 1f);
+            if (player.LastThrottleDirSign != dirSign)
+            {
+                player.ThrottleHoldSec = 0f;
+                dt = Math.Min(dt, 0.12f);
+            }
+            player.ThrottleHoldSec = Math.Min(2.0f, player.ThrottleHoldSec + dt);
         }
-        float accelDist = MathF.Abs(targetSpeed) > 0.01f ? MathF.Abs(targetSpeed) : player.MaxForwardSpeedMps;
-        float accelTime = (backingOutOfWall || pullingAwayFromTank) ? 0.30f
-                        : (contactTankPressingInto || staticBlockingMove) ? 0.35f
-                        : baseAccelTime;
-        float accel     = MathF.Max(1f, accelDist) / accelTime;
+        else
+        {
+            player.ThrottleHoldSec = Math.Max(0f, player.ThrottleHoldSec - dt * 3f);
+        }
+        player.LastThrottleDirSign = dirSign;
+
+        bool gravitySlowingUphill = dirSign != 0 && slopeGrade > 0.03f
+                                    && MathF.Abs(player.CurrentSpeedMps) > MathF.Abs(targetSpeed) + 0.05f;
+        bool isAccelerating = dirSign != 0
+                              && MathF.Sign(targetSpeed) == dirSign
+                              && (MathF.Sign(player.CurrentSpeedMps) == dirSign || MathF.Abs(player.CurrentSpeedMps) < 0.05f)
+                              && MathF.Abs(player.CurrentSpeedMps) < MathF.Abs(targetSpeed);
+
+        float accel;
+        if (backingOutOfWall || pullingAwayFromTank)
+        {
+            float unstickDist = MathF.Max(1f, MathF.Abs(targetSpeed));
+            accel = unstickDist / 0.30f;
+        }
+        else if (contactTankPressingInto || staticBlockingMove)
+        {
+            float dampDist = MathF.Max(1f, player.MaxForwardSpeedMps);
+            accel = dampDist / 0.35f;
+        }
+        else if (gravitySlowingUphill)
+        {
+            float decelTime = Math.Clamp(1.6f - slopeGrade * 1.8f, 0.75f, 1.5f);
+            accel = MathF.Max(1f, MathF.Abs(targetSpeed)) / decelTime;
+        }
+        else if (isAccelerating)
+        {
+            accel = ComputeTankAcceleration(
+                player.EnginePowerHp, player.TankWeightKg, player.TerrainResistance,
+                MathF.Abs(player.CurrentSpeedMps), MathF.Max(0.5f, MathF.Abs(targetSpeed)),
+                player.ThrottleHoldSec, slopeGrade, isTurningWhileMoving);
+        }
+        else
+        {
+            // Braking / coasting / reversing direction stays crisp and responsive
+            float brakeDist = MathF.Max(1f, player.MaxForwardSpeedMps);
+            float brakeTime = dirSign != 0 ? 0.85f : 1.15f;
+            accel = brakeDist / brakeTime;
+        }
+
         if (player.CurrentSpeedMps < targetSpeed)
             player.CurrentSpeedMps = Math.Min(targetSpeed, player.CurrentSpeedMps + accel * dt);
         else if (player.CurrentSpeedMps > targetSpeed)
@@ -6989,6 +7038,43 @@ public class RoomServer : GameServer
         if (slopeGrade < -0.03f)
             return Math.Clamp(1f + (-slopeGrade - 0.03f) * 1.10f, 1f, 1.38f);
         return 1f;
+    }
+
+    // Realistic tank acceleration (m/s^2) driven by real power-to-weight (hp/t),
+    // engine throttle spool-up (1.25s), speed-dependent torque taper, terrain resistance,
+    // turning drag, and slope gravity assist/resistance.
+    public static float ComputeTankAcceleration(
+        float enginePowerHp, float tankWeightKg, float terrainResistance,
+        float currentAbsSpeedMps, float targetAbsSpeedMps,
+        float throttleHoldSec, float slopeGrade, bool turning)
+    {
+        float tons = Math.Max(8f, tankWeightKg / 1000f);
+        float hp = Math.Max(120f, enginePowerHp);
+        float hpPerTon = hp / tons;
+        float res = Math.Clamp(terrainResistance, 0.6f, 2.5f);
+
+        // Base low-speed pull from specific power (hp/t):
+        //   ~6.4 hp/t (TET-100 / Maus) -> ~1.35 m/s^2 peak -> ~7-8s to max speed
+        //   ~17  hp/t (Obj 279 / MT)   -> ~2.83 m/s^2 peak -> ~6.5-7.5s to max speed
+        //   ~22+ hp/t (Light tanks)    -> ~3.53 m/s^2 peak -> ~6-7s to 60 km/h
+        float baseAccel = Math.Clamp(0.45f + 0.14f * hpPerTon, 0.85f, 4.2f) / res;
+
+        // Smooth engine spool-up over the first 1.25s so tanks pull off heavily instead of snapping
+        float spool = Math.Clamp(0.38f + 0.62f * (throttleHoldSec / 1.25f), 0.38f, 1.0f);
+
+        // Torque tapers as velocity approaches top speed (high gear pulls softer than low gear)
+        float speedFrac = Math.Clamp(currentAbsSpeedMps / Math.Max(0.5f, targetAbsSpeedMps), 0f, 1f);
+        float torqueTaper = 1f - 0.55f * speedFrac;
+
+        float accel = baseAccel * spool * torqueTaper;
+        if (turning) accel *= 0.80f;
+
+        if (slopeGrade > 0.03f)
+            accel /= (1f + slopeGrade * 2.5f);
+        else if (slopeGrade < -0.03f)
+            accel += 9.81f * (-slopeGrade) * 0.45f; // downhill gravity assist
+
+        return Math.Max(0.35f, accel);
     }
 
     internal static (float DesiredLocalGun, float ClampedLocalGun, bool WithinLimits) ComputeBotGunElevation(
@@ -9672,6 +9758,11 @@ public class RoomPlayer
     public float    SpeedX, SpeedY, SpeedZ;
     public float    MaxForwardSpeedMps { get; set; }
     public float    MaxBackSpeedMps    { get; set; }
+    public float    EnginePowerHp      { get; set; } = 700f;
+    public float    TankWeightKg       { get; set; } = 40000f;
+    public float    TerrainResistance  { get; set; } = 1.0f;
+    public float    ThrottleHoldSec    { get; set; }
+    public int      LastThrottleDirSign { get; set; }
     public float    CurrentSpeedMps    { get; set; }
     // ── Гусеницы (сбитие) ──────────────────────────────────────────────
     public bool     ChassisLDamaged    { get; set; }   // левая гусеница сбита
