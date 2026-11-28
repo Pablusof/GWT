@@ -7212,6 +7212,12 @@ public class RoomServer : GameServer
         });
     }
 
+    private static void SendCrewVoice(RoomPlayer? p, byte voiceCode)
+    {
+        if (p == null || p.IsBot || p.Session == null || voiceCode == 0) return;
+        try { p.Session.Send(new PK_RC_FightVoiceTip { Value = voiceCode }); } catch { }
+    }
+
     private void RepairPlayerTracks(BattleRoom room, RoomPlayer p)
     {
         var widgets = new List<(byte, byte, byte)>();
@@ -7228,17 +7234,21 @@ public class RoomServer : GameServer
                 AttackPlayerGuid = 0,
                 Widgets = widgets.ToArray(),
             });
+            SendCrewVoice(p, 22); // RepairTrack
         }
     }
 
     private void ExtinguishPlayerFire(BattleRoom room, RoomPlayer p)
     {
-        bool hadFireOrFuel = DateTime.UtcNow < p.BurnUntil || p.FuelTankState != 0;
+        bool wasBurning = DateTime.UtcNow < p.BurnUntil;
+        bool hadFireOrFuel = wasBurning || p.FuelTankState != 0;
         p.BurnUntil = DateTime.MinValue;
         p.FuelTankState = 0;
         p.FuelTankHp = p.FuelTankMaxHp;
         if (hadFireOrFuel)
             SendWidget(room, p, null, (byte)EComponent.FuelTank, 0, 0);
+        if (wasBurning)
+            SendCrewVoice(p, 23); // FueltankFireMie
     }
 
     private void RepairAllPlayerModules(BattleRoom room, RoomPlayer p, bool extinguishFire)
@@ -7645,9 +7655,12 @@ public class RoomServer : GameServer
         if (!target.IsBot)
             try { target.Session.Send(new PK_RC_BeShootedTip
                   { AttackerGuid = attacker.PlayerGUID, BeShootTips = new byte[] { 4 } }); } catch { }
+        SendCrewVoice(target, 16); // DestroyTrackSelf
         if (sendShooterTip && !attacker.IsBot)
             try { attacker.Session.Send(new PK_RC_ShootTip
                   { PlayerGuid = target.PlayerGUID, ShootFlag = 0, Damage = 0, ShootTip = 5 }); } catch { }
+        if (sendShooterTip)
+            SendCrewVoice(attacker, 6); // DestroyTrackEnemy
     }
 
     // Возвращает ход, когда таймер ремонта истёк, и сообщает клиенту (State.Normal=0).
@@ -7663,6 +7676,7 @@ public class RoomServer : GameServer
             PlayerGUID = p.PlayerGUID, AttackPlayerGuid = 0,
             Widgets    = widgets.ToArray(),
         });
+        SendCrewVoice(p, 22); // RepairTrack
     }
 
     // ── v12: внутренние модули — боеукладка (EComponent 8) и топливный бак (9) ──
@@ -7729,6 +7743,7 @@ public class RoomServer : GameServer
                     catch { }
                 }
                 Console.WriteLine($"[RS] AutoExtinguisher triggered for {target.PlayerGUID} using provision {pid}");
+                SendCrewVoice(target, 23); // FueltankFireMie
                 return true;
             }
         }
@@ -7819,6 +7834,7 @@ public class RoomServer : GameServer
             p.FuelTankHp       = p.FuelTankMaxHp * 0.4f;
             p.FuelTankRepairAt = now.AddSeconds(ModuleRepairSeconds);
             SendWidget(room, p, null, 9, 1, (byte)ModuleRepairSeconds);
+            SendCrewVoice(p, 23); // FueltankFireMie
             return;
         }
         if (now < p.NextBurnTick) return;
@@ -8069,11 +8085,13 @@ public class RoomServer : GameServer
         // модули не трогает, а детонацию сетка уже не порежет.
         byte[] moduleVictimTips = Array.Empty<byte>();
         byte   moduleShooterTip = 0;
+        bool   ammoDetonated    = false;
         if (fixedDamage == 0 && damage > 0 && shellResult == 0 && !target.IsDead)
         {
             bool detonated;
             (moduleVictimTips, moduleShooterTip, detonated) =
                 RollModuleDamage(room, attacker, target, damage, absFace, hitHigh);
+            ammoDetonated = detonated;
             // Детонация БК — гарантированная смерть: поднимаем урон до летального, дальше
             // работает штатный конвейер (TankDead, очки, респаун).
             if (detonated) damage = Math.Max(damage, target.CurHp + 1);
@@ -8325,7 +8343,44 @@ public class RoomServer : GameServer
             try { attacker.Session.Send(new PK_RC_ShootTip
                   { PlayerGuid = target.PlayerGUID, ShootFlag = 0, Damage = damage, ShootTip = shooterTip }); } catch { }
 
-        if (target.CurHp <= 0 && !target.IsDead)
+        // ── Crew voiceover (PK_RC_FightVoiceTip = 392) ─────────────────────────
+        bool lethalHit = target.CurHp <= 0 && !target.IsDead;
+        if (!attacker.IsBot)
+        {
+            byte atkVoice = 0;
+            if (lethalHit)
+                atkVoice = ammoDetonated ? (byte)9 : (byte)8; // DestroyAmmobayEnemy / DestroyTargetEnemy
+            else if (fixedDamage == 0)
+            {
+                if (shellResult == 4) atkVoice = 3;      // Ricochet
+                else if (shellResult == 1) atkVoice = 2; // ArmorPieceNot
+                else if (shellResult == 0)
+                {
+                    if (moduleShooterTip == 6) atkVoice = 5;      // HitAmmobayEnemy
+                    else if (moduleShooterTip == 4) atkVoice = 7; // DestroyFueltankEnemy
+                    else if (moduleShooterTip == 7) atkVoice = 4; // HitFueltankEnemy
+                    else if (trackDamaged) atkVoice = 6;          // DestroyTrackEnemy
+                    else atkVoice = 1;                            // ArmorPiece
+                }
+            }
+            SendCrewVoice(attacker, atkVoice);
+        }
+        if (!target.IsBot)
+        {
+            byte vicVoice = 0;
+            if (lethalHit)
+                vicVoice = ammoDetonated ? (byte)19 : (byte)18; // DestroyAmmobaySelf / VehicleDestroy
+            else if (moduleVictimTips.Length > 0)
+            {
+                if (Array.IndexOf(moduleVictimTips, (byte)10) >= 0) vicVoice = 17;      // FueltankOnFire
+                else if (Array.IndexOf(moduleVictimTips, (byte)2) >= 0) vicVoice = 15;  // HitAmmobaySelf
+                else if (Array.IndexOf(moduleVictimTips, (byte)3) >= 0
+                      || Array.IndexOf(moduleVictimTips, (byte)5) >= 0) vicVoice = 14;  // HitFueltankSelf
+            }
+            SendCrewVoice(target, vicVoice);
+        }
+
+        if (lethalHit)
         {
             target.IsDead  = true;
             target.DeathUtc = DateTime.UtcNow;   // v30 (баг 3): отсчёт до снятия корпуса

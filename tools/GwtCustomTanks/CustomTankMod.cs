@@ -31,13 +31,15 @@ namespace GwtCustomTanks
             public Vector3 TurretPivot;
             public Vector3 GunPivot;
             public Vector3 FirePoint;
-            public Mesh[] Meshes;       // 0=Hull, 1=Turret, 2=Gun, 3=ChassisL, 4=ChassisR
-            public Texture2D[] Textures; // 0=Hull, 1=Turret, 2=Gun, 3=Chassis
+            public Mesh[] Meshes;       // 0=Hull, 1=Turret, 2=Gun, 3=ChassisL, 4=ChassisR, 5=TrackL, 6=TrackR
+            public Texture2D[] Textures; // 0=Hull, 1=Turret, 2=Gun, 3=Chassis, 4=Track
         }
 
         private static MeshPack _tet100Pack;
+        private static Mesh _tet100MantletColliderMesh;
         private static bool _packLoadAttempted;
         private static bool _dictInjected;
+        private static bool _voiceFallbackApplied;
 
         // ── 1. Map custom VehicleId -> donor AssetBundle VehicleId ────────────
         public static int MapAssetVehicleId(int vehicleId)
@@ -218,6 +220,11 @@ namespace GwtCustomTanks
                         InjectModuleResearch(mgr);
                         Debug.Log("[GwtCustomTanks] Registered TET-100 (id=211) in _vehicleDic.");
                     }
+                    EnsureCrewVoiceFallbacks(mgr);
+                }
+                else if (tableName == "voice")
+                {
+                    EnsureCrewVoiceFallbacks(mgr);
                 }
                 else if (tableName == "techtree")
                 {
@@ -365,7 +372,7 @@ namespace GwtCustomTanks
                     model.Gun.localRotation = Quaternion.identity;
                     model.Gun.localScale = Vector3.one;
                     if (model.GunColliderCollider != null)
-                        model.GunColliderCollider.sharedMesh = pack.Meshes[2];
+                        model.GunColliderCollider.sharedMesh = GetTet100MantletColliderMesh();
                     ApplyTextureToPart(model, model.Gun, "_gunMaterial", pack.Textures[2]);
 
                     // Hide extra donor gun sub-meshes and move muzzle fire points to +5.835m
@@ -385,7 +392,7 @@ namespace GwtCustomTanks
                     }
                 }
 
-                // Chassis L & R (includes tracks + road wheels from R213_TET_100)
+                // Chassis L & R (road wheels + suspension) + separate animated track bands (v2)
                 if (model.BpChassisL != null)
                 {
                     model.BpChassisL.localPosition = Vector3.zero;
@@ -420,6 +427,14 @@ namespace GwtCustomTanks
                 }
                 if (model.ChassisLCrash != null) SwapMesh(model.ChassisLCrash, pack.Meshes[3]);
                 if (model.ChassisRCrash != null) SwapMesh(model.ChassisRCrash, pack.Meshes[4]);
+
+                // Setup animated scrolling tracks when v2 pack provides separate TrackL/TrackR meshes + track texture
+                if (pack.Meshes.Length >= 7 && pack.Textures.Length >= 5 && model.gameObject != null)
+                {
+                    var anim = model.gameObject.GetComponent<Tet100TrackAnimator>();
+                    if (anim == null) anim = model.gameObject.AddComponent<Tet100TrackAnimator>();
+                    anim.Setup(model, pack.Meshes[5], pack.Meshes[6], pack.Textures[4]);
+                }
 
                 // Hide donor road wheels & decal projectors (TET-100 chassis already carries its own wheels/tracks)
                 HideWheels(model.LeftWheels);
@@ -515,7 +530,7 @@ namespace GwtCustomTanks
                 if (magic.Length != 4 || magic[0] != 'G' || magic[1] != 'W' || magic[2] != 'T' || magic[3] != 'M')
                     throw new InvalidDataException("Invalid GWTM magic");
                 int ver = br.ReadInt32();
-                if (ver != 1) throw new InvalidDataException("Unsupported GWTM version " + ver);
+                if (ver != 1 && ver != 2) throw new InvalidDataException("Unsupported GWTM version " + ver);
 
                 var pack = new MeshPack();
                 pack.HullOffset  = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
@@ -525,7 +540,7 @@ namespace GwtCustomTanks
 
                 int meshCount = br.ReadInt32();
                 pack.Meshes = new Mesh[meshCount];
-                string[] names = { "TET100_Hull", "TET100_Turret", "TET100_Gun", "TET100_ChassisL", "TET100_ChassisR" };
+                string[] names = { "TET100_Hull", "TET100_Turret", "TET100_Gun", "TET100_ChassisL", "TET100_ChassisR", "TET100_TrackL", "TET100_TrackR" };
                 for (int mi = 0; mi < meshCount; mi++)
                 {
                     int vcount = br.ReadInt32();
@@ -574,9 +589,100 @@ namespace GwtCustomTanks
                 }
 
                 _tet100Pack = pack;
-                Debug.Log("[GwtCustomTanks] Loaded tet100.gwtmesh: " + meshCount + " meshes, " + texCount + " DXT1 textures.");
+                Debug.Log("[GwtCustomTanks] Loaded tet100.gwtmesh v" + ver + ": " + meshCount + " meshes, " + texCount + " textures.");
                 return _tet100Pack;
             }
+        }
+
+        // Compact mantlet-only box collider for GunColliderCollider so MeshRuler.GetTankBound
+        // does not stretch the tank's solid BoxCollider 3m ahead of the hull along the 5.84m barrel.
+        private static Mesh GetTet100MantletColliderMesh()
+        {
+            if (_tet100MantletColliderMesh != null) return _tet100MantletColliderMesh;
+            _tet100MantletColliderMesh = CreateBoxMesh(
+                "TET100_MantletCollider",
+                new Vector3(-0.50f, -0.60f, 0.00f),
+                new Vector3(0.62f, 0.58f, 1.05f));
+            return _tet100MantletColliderMesh;
+        }
+
+        private static Mesh CreateBoxMesh(string name, Vector3 min, Vector3 max)
+        {
+            var m = new Mesh();
+            m.name = name;
+            m.vertices = new Vector3[]
+            {
+                new Vector3(min.x, min.y, min.z),
+                new Vector3(max.x, min.y, min.z),
+                new Vector3(max.x, max.y, min.z),
+                new Vector3(min.x, max.y, min.z),
+                new Vector3(min.x, min.y, max.z),
+                new Vector3(max.x, min.y, max.z),
+                new Vector3(max.x, max.y, max.z),
+                new Vector3(min.x, max.y, max.z),
+            };
+            m.triangles = new int[]
+            {
+                0, 2, 1, 0, 3, 2, // back (-Z)
+                4, 5, 6, 4, 6, 7, // front (+Z)
+                0, 7, 3, 0, 4, 7, // left (-X)
+                1, 2, 6, 1, 6, 5, // right (+X)
+                3, 7, 6, 3, 6, 2, // top (+Y)
+                0, 1, 5, 0, 5, 4, // bottom (-Y)
+            };
+            m.RecalculateNormals();
+            m.RecalculateBounds();
+            return m;
+        }
+
+        // CrewVoiceManager.TryGetVoiceId hardcodes isMan=false (reads hp_*_woman columns).
+        // Populate any empty/zero woman columns from the corresponding man columns so every
+        // battle voice event plays reliably across all HP tiers.
+        private static void EnsureCrewVoiceFallbacks(GameTableMgr mgr)
+        {
+            if (_voiceFallbackApplied || mgr == null) return;
+            var dic = GetPrivateField<Dictionary<int, Table_Voice>>(mgr, "_crewVoiceDic");
+            if (dic == null || dic.Count == 0) return;
+            _voiceFallbackApplied = true;
+            int patched = 0;
+            foreach (var kv in dic)
+            {
+                var v = kv.Value;
+                if (v == null) continue;
+                string fallbackMan = FirstValidVoice(v.hp_100_man, v.hp_70_man, v.hp_30_man);
+                if (IsEmptyVoice(v.hp_100_woman))
+                {
+                    string src = FirstValidVoice(v.hp_100_man, fallbackMan, null);
+                    if (src != null) { v.hp_100_woman = src; patched++; }
+                }
+                if (IsEmptyVoice(v.hp_70_woman))
+                {
+                    string src = FirstValidVoice(v.hp_70_man, v.hp_100_woman, fallbackMan);
+                    if (src != null) { v.hp_70_woman = src; patched++; }
+                }
+                if (IsEmptyVoice(v.hp_30_woman))
+                {
+                    string src = FirstValidVoice(v.hp_30_man, v.hp_70_woman, v.hp_100_woman);
+                    if (src != null) { v.hp_30_woman = src; patched++; }
+                }
+            }
+            if (patched > 0)
+                Debug.Log("[GwtCustomTanks] Populated " + patched + " missing crew voice fallback entries.");
+        }
+
+        private static bool IsEmptyVoice(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return true;
+            string t = s.Trim();
+            return t.Length == 0 || t == "0";
+        }
+
+        private static string FirstValidVoice(string a, string b, string c)
+        {
+            if (!IsEmptyVoice(a)) return a;
+            if (!IsEmptyVoice(b)) return b;
+            if (!IsEmptyVoice(c)) return c;
+            return null;
         }
 
         private static string GetCustomAssetPath(string fileName)
@@ -611,6 +717,111 @@ namespace GwtCustomTanks
                 if (object.ReferenceEquals(fi.FieldType, typeof(int)) && value is float) value = (int)(float)value;
                 else if (object.ReferenceEquals(fi.FieldType, typeof(float)) && value is int) value = (float)(int)value;
                 fi.SetValue(obj, value);
+            }
+        }
+    }
+
+    public sealed class Tet100TrackAnimator : MonoBehaviour
+    {
+        private Material _matL;
+        private Material _matR;
+        private Renderer _trackLRdr;
+        private Renderer _trackRRdr;
+        private Renderer _chassisLRdr;
+        private Renderer _chassisRRdr;
+        private Vector3 _lastPos;
+        private float _lastYaw;
+        private float _offL;
+        private float _offR;
+        private bool _initialized;
+
+        public void Setup(TankModel model, Mesh trackL, Mesh trackR, Texture2D trackTex)
+        {
+            if (model == null || trackL == null || trackR == null || trackTex == null) return;
+            _chassisLRdr = model.ChassisL != null ? model.ChassisL.GetComponent<Renderer>() : null;
+            _chassisRRdr = model.ChassisR != null ? model.ChassisR.GetComponent<Renderer>() : null;
+
+            Transform parentL = model.BpChassisL != null ? model.BpChassisL : model.transform;
+            Transform parentR = model.BpChassisR != null ? model.BpChassisR : model.transform;
+
+            _trackLRdr = EnsureTrackChild(parentL, "TET100_TrackL", trackL, trackTex, out _matL);
+            _trackRRdr = EnsureTrackChild(parentR, "TET100_TrackR", trackR, trackTex, out _matR);
+
+            _lastPos = transform.position;
+            _lastYaw = transform.eulerAngles.y;
+            _initialized = true;
+        }
+
+        private static Renderer EnsureTrackChild(Transform parent, string childName, Mesh mesh, Texture2D tex, out Material mat)
+        {
+            Transform existing = parent.Find(childName);
+            GameObject go;
+            if (existing != null)
+            {
+                go = existing.gameObject;
+            }
+            else
+            {
+                go = new GameObject(childName);
+                go.layer = parent.gameObject.layer;
+                go.transform.parent = parent;
+            }
+            go.transform.localPosition = Vector3.zero;
+            go.transform.localRotation = Quaternion.identity;
+            go.transform.localScale = Vector3.one;
+
+            var mf = go.GetComponent<MeshFilter>();
+            if (mf == null) mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = mesh;
+
+            var mr = go.GetComponent<MeshRenderer>();
+            if (mr == null) mr = go.AddComponent<MeshRenderer>();
+
+            Shader sh = Shader.Find("Transparent/Cutout/Diffuse")
+                     ?? Shader.Find("Diffuse")
+                     ?? Shader.Find("Legacy Shaders/Diffuse")
+                     ?? Shader.Find("Mobile/Diffuse")
+                     ?? Shader.Find("Standard");
+            mat = new Material(sh);
+            mat.mainTexture = tex;
+            mat.color = Color.white;
+            if (mat.HasProperty("_Cutoff")) mat.SetFloat("_Cutoff", 0.35f);
+            mr.sharedMaterial = mat;
+            return mr;
+        }
+
+        private void LateUpdate()
+        {
+            if (!_initialized) return;
+
+            if (_trackLRdr != null && _chassisLRdr != null) _trackLRdr.enabled = _chassisLRdr.enabled;
+            if (_trackRRdr != null && _chassisRRdr != null) _trackRRdr.enabled = _chassisRRdr.enabled;
+
+            Vector3 curPos = transform.position;
+            float curYaw = transform.eulerAngles.y;
+            Vector3 dp = curPos - _lastPos;
+            float dYaw = Mathf.DeltaAngle(_lastYaw, curYaw);
+            _lastPos = curPos;
+            _lastYaw = curYaw;
+
+            // Ignore spawn/respawn teleports
+            if (dp.sqrMagnitude > 25f) return;
+
+            float ds = Vector3.Dot(dp, transform.forward);
+            // Half-trackwidth ~1.65m: turning right (+dYaw) moves left track forward and right track backward
+            float turnArc = dYaw * Mathf.Deg2Rad * 1.65f;
+            float dsL = ds + turnArc;
+            float dsR = ds - turnArc;
+
+            if (Mathf.Abs(dsL) > 0.0001f && _matL != null)
+            {
+                _offL = (_offL - dsL * 1.15f) % 1f;
+                _matL.mainTextureOffset = new Vector2(0f, _offL);
+            }
+            if (Mathf.Abs(dsR) > 0.0001f && _matR != null)
+            {
+                _offR = (_offR - dsR * 1.15f) % 1f;
+                _matR.mainTextureOffset = new Vector2(0f, _offR);
             }
         }
     }

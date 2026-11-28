@@ -1595,6 +1595,25 @@ public class PK_RC_WidgetState : BaseRequest
     }
 }
 
+[MessagePortal(TkMsgType.NM_RC_FightVoiceTip)]
+public class PK_RC_FightVoiceTip : BaseRequest
+{
+    public byte Value;
+
+    public PK_RC_FightVoiceTip() => MsgType = TkMsgType.NM_RC_FightVoiceTip;
+
+    public override IRequest ReadByte(ByteArray byteArray)
+    {
+        Value = byteArray.ReadByte();
+        return this;
+    }
+
+    public override void WriteByte(ByteArray byteArray)
+    {
+        byteArray.WriteByte(Value);
+    }
+}
+
 // v23: экран очереди РЕЖИМА ОБОРОНЫ (id 394). Отдельный от PvP-экрана: показывает
 // «Игроков в бою: N/M», «Ожидается: K», «Участники боя», левую таблицу по уровням
 // машин (I..XI) и правую по уровням боя (I..V).
