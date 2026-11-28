@@ -1,0 +1,603 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using UnityEngine;
+
+namespace GwtCustomTanks
+{
+    public static class CustomTankMod
+    {
+        public const int Tet100VehicleId = 211;
+        public const int DonorVehicleId  = 149; // Obj279 (USSR Tier X heavy)
+        public const int Tet100HullId    = 295;
+        public const int DonorHullId     = 216;
+        public const int Tet100ChassisId = 360;
+        public const int DonorChassisId  = 274;
+        public const int Tet100TurretId  = 335;
+        public const int DonorTurretId   = 241;
+        public const int Tet100GunId     = 385;
+        public const int DonorGunId      = 276;
+        public const int Tet100TechId    = 211;
+        public const int DonorTechId     = 132;
+        public const int Tet100ResId     = 4700;
+        public const int DonorResId      = 3286;
+        public const int Tet100IconId    = 9211;
+
+        private sealed class MeshPack
+        {
+            public Vector3 HullOffset;
+            public Vector3 TurretPivot;
+            public Vector3 GunPivot;
+            public Vector3 FirePoint;
+            public Mesh[] Meshes;       // 0=Hull, 1=Turret, 2=Gun, 3=ChassisL, 4=ChassisR
+            public Texture2D[] Textures; // 0=Hull, 1=Turret, 2=Gun, 3=Chassis
+        }
+
+        private static MeshPack _tet100Pack;
+        private static bool _packLoadAttempted;
+        private static bool _dictInjected;
+
+        // ── 1. Map custom VehicleId -> donor AssetBundle VehicleId ────────────
+        public static int MapAssetVehicleId(int vehicleId)
+        {
+            return vehicleId == Tet100VehicleId ? DonorVehicleId : vehicleId;
+        }
+
+        public static bool IsCustomTankMove(MoveSync moveSync)
+        {
+            return moveSync != null
+                && moveSync.TankPlayerProxy != null
+                && moveSync.TankPlayerProxy.TankData != null
+                && moveSync.TankPlayerProxy.TankData.VehicleId == Tet100VehicleId;
+        }
+
+        // ── 2. Inject Russian localization strings for TET-100 ────────────────
+        public static void EnsureDictionary(GameTableMgr mgr)
+        {
+            if (_dictInjected || mgr == null) return;
+            try
+            {
+                var dic = GetPrivateField<Dictionary<string, Table_Dictionary_ch>>(mgr, "_dictionaryDic");
+                if (dic == null || dic.Count == 0) return;
+                _dictInjected = true;
+
+                PutDict(dic, "t_vehicle_name_TET100", "ТЭТ-100");
+                PutDict(dic, "t_vehicle_desc_TET100", "Советский сверхтяжёлый штурмовой танк X уровня с электротрансмиссией и 130-мм орудием С-26БМ.");
+                PutDict(dic, "t_hull_name_TET100", "Корпус ТЭТ-100");
+                PutDict(dic, "t_chassis_name_TET100", "ТЭТ-100 (Электротрансмиссия)");
+                PutDict(dic, "t_turret_name_TET100", "Башня ТЭТ-100");
+                PutDict(dic, "t_gun_name_TET100", "130 мм С-26БМ");
+                Debug.Log("[GwtCustomTanks] Injected TET-100 dictionary entries.");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] EnsureDictionary error: " + ex);
+            }
+        }
+
+        private static void PutDict(Dictionary<string, Table_Dictionary_ch> dic, string key, string val)
+        {
+            dic[key] = new Table_Dictionary_ch { key = key, value = val };
+        }
+
+        // ── 3. Inject TET-100 into GameTableMgr tables as they load ───────────
+        public static void OnTableLoaded(GameTableMgr mgr, string tableName)
+        {
+            if (mgr == null || string.IsNullOrEmpty(tableName)) return;
+            try
+            {
+                if (tableName == "chassis")
+                {
+                    var dic = GetPrivateField<Dictionary<int, Table_Chassis>>(mgr, "_chassisDic");
+                    Table_Chassis donor;
+                    if (dic != null && !dic.ContainsKey(Tet100ChassisId) && dic.TryGetValue(DonorChassisId, out donor))
+                    {
+                        var c = CloneFields(donor);
+                        c.id = Tet100ChassisId;
+                        c.name = "t_chassis_name_TET100";
+                        c.level = 10;
+                        c.price = 205000;
+                        c.weight = 28000;
+                        c.load = 165000;
+                        SetFieldIfExists(c, "rotate_center", 18f);
+                        SetFieldIfExists(c, "rotate_speed", 18f);
+                        dic[Tet100ChassisId] = c;
+                    }
+                }
+                else if (tableName == "hull")
+                {
+                    var dic = GetPrivateField<Dictionary<int, Table_Hull>>(mgr, "_hullDic");
+                    Table_Hull donor;
+                    if (dic != null && !dic.ContainsKey(Tet100HullId) && dic.TryGetValue(DonorHullId, out donor))
+                    {
+                        var h = CloneFields(donor);
+                        h.id = Tet100HullId;
+                        h.level = 10;
+                        h.weight = 92000;
+                        h.hp_max = 2000;
+                        h.hull_armor_1 = 250;
+                        h.hull_armor_2 = 150;
+                        h.hull_armor_3 = 200;
+                        dic[Tet100HullId] = h;
+                    }
+                }
+                else if (tableName == "turret")
+                {
+                    var dic = GetPrivateField<Dictionary<int, Table_Turret>>(mgr, "_turretDic");
+                    Table_Turret donor;
+                    if (dic != null && !dic.ContainsKey(Tet100TurretId) && dic.TryGetValue(DonorTurretId, out donor))
+                    {
+                        var t = CloneFields(donor);
+                        t.id = Tet100TurretId;
+                        t.name = "t_turret_name_TET100";
+                        t.level = 10;
+                        t.price = 195000;
+                        t.weight = 32000;
+                        t.hp_max = 900;
+                        t.rotate_speed = 18f;
+                        t.turret_armor_1 = 280;
+                        t.turret_armor_2 = 220;
+                        t.turret_armor_3 = 200;
+                        dic[Tet100TurretId] = t;
+                    }
+                }
+                else if (tableName == "gun")
+                {
+                    var dic = GetPrivateField<Dictionary<int, Table_Gun>>(mgr, "_gunDic");
+                    Table_Gun donor;
+                    if (dic != null && !dic.ContainsKey(Tet100GunId) && dic.TryGetValue(DonorGunId, out donor))
+                    {
+                        var g = CloneFields(donor);
+                        g.id = Tet100GunId;
+                        g.name = "t_gun_name_TET100";
+                        g.level = 10;
+                        g.price = 380000;
+                        g.caliber = 130;
+                        g.angle_up = -30f;
+                        g.angle_down = 8f;
+                        g.accuracy_min = 0.34f;
+                        g.accuracy_max = 0.36f;
+                        g.accuracy_real = 0.35f;
+                        g.aim_min = 2.3f;
+                        g.aim_max = 2.5f;
+                        g.reload_min = 12f;
+                        g.reload_max = 12f;
+                        g.weight = 4200;
+                        g.ammo_load = 56;
+                        g.ammo1_id = 512;
+                        g.ammo1_ratio = 0.70f;
+                        g.ammo2_id = 811;
+                        g.ammo2_ratio = 0.15f;
+                        g.ammo3_id = 514;
+                        g.ammo3_ratio = 0.15f;
+                        g.use_turret = Tet100TurretId.ToString();
+                        g.use_vehicle = Tet100VehicleId.ToString();
+                        g.clip_count = 2;
+                        g.clip_cd = 12f;
+                        g.fire_count = 2;
+                        SetFieldIfExists(g, "fire_cd", 4f);
+                        dic[Tet100GunId] = g;
+                    }
+                }
+                else if (tableName == "vehicle")
+                {
+                    var dic = GetPrivateField<Dictionary<int, Table_Vehicle>>(mgr, "_vehicleDic");
+                    Table_Vehicle donor;
+                    if (dic != null && !dic.ContainsKey(Tet100VehicleId) && dic.TryGetValue(DonorVehicleId, out donor))
+                    {
+                        var v = CloneFields(donor);
+                        v.id = Tet100VehicleId;
+                        v.name = "t_vehicle_name_TET100";
+                        v.description = "t_vehicle_desc_TET100";
+                        v.icon = Tet100IconId.ToString();
+                        v.level = 10;
+                        v.type = 3; // Heavy
+                        v.nation = 1; // USSR
+                        v.price = 35000;
+                        v.currency = 2;
+                        v.in_shop = 1;
+                        v.speed_forward = 25f;
+                        v.speed_back = 15f;
+                        v.accuracy_standard = 0.36f;
+                        v.reload_standard = 12f;
+                        v.aim_standard = 2.5f;
+                        v.hull = Tet100HullId;
+                        v.chassis = Tet100ChassisId;
+                        v.turret = Tet100TurretId;
+                        v.gun = Tet100GunId;
+                        v.use_gun = Tet100GunId.ToString();
+                        v.use_turret = Tet100TurretId.ToString();
+                        v.use_chassis = Tet100ChassisId.ToString();
+                        v.length = 10.5f;
+                        v.width = 4.14f;
+                        SetFieldIfExists(v, "height", 4.43f);
+                        dic[Tet100VehicleId] = v;
+                        InjectModuleResearch(mgr);
+                        Debug.Log("[GwtCustomTanks] Registered TET-100 (id=211) in _vehicleDic.");
+                    }
+                }
+                else if (tableName == "techtree")
+                {
+                    var dic = GetPrivateField<Dictionary<int, Table_Techtree_ussr>>(mgr, "_techTreeDic");
+                    Table_Techtree_ussr donor;
+                    if (dic != null && !dic.ContainsKey(Tet100TechId) && dic.TryGetValue(DonorTechId, out donor))
+                    {
+                        var tt = CloneFields(donor);
+                        tt.id = Tet100TechId;
+                        tt.vehicleID = Tet100VehicleId;
+                        tt.icon = Tet100IconId.ToString();
+                        SetFieldIfExists(tt, "module_start_id", Tet100ResId);
+                        dic[Tet100TechId] = tt;
+                    }
+                }
+                else if (tableName == "module_research")
+                {
+                    InjectModuleResearch(mgr);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] OnTableLoaded(" + tableName + ") error: " + ex);
+            }
+        }
+
+        private static void InjectModuleResearch(GameTableMgr mgr)
+        {
+            var fi = typeof(GameTableMgr).GetField("_modulesResearchArray", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (fi == null) return;
+            var arr = fi.GetValue(mgr) as Table_Module_research[];
+            if (arr == null || DonorResId >= arr.Length || arr[DonorResId] == null) return;
+            if (arr.Length <= Tet100ResId)
+            {
+                var resized = new Table_Module_research[Tet100ResId + 1];
+                Array.Copy(arr, resized, arr.Length);
+                arr = resized;
+                fi.SetValue(mgr, arr);
+            }
+            if (arr[Tet100ResId] != null) return;
+            var mr = CloneFields(arr[DonorResId]);
+            mr.id = Tet100ResId;
+            mr.vehicle = Tet100VehicleId;
+            mr.node_id = 1;
+            SetFieldIfExists(mr, "part_id", Tet100VehicleId);
+            arr[Tet100ResId] = mr;
+        }
+
+        // ── 4. Register real TET-100 PNG icon into ResourcesManager ───────────
+        public static void EnsureCustomIcon(ResourcesManager mgr, int id)
+        {
+            if (id != Tet100IconId || mgr == null) return;
+            try
+            {
+                var dic = GetPrivateField<Dictionary<int, Material>>(mgr, "_uiTextureIndexMaterials");
+                if (dic == null || dic.ContainsKey(Tet100IconId)) return;
+
+                string iconPath = GetCustomAssetPath("tet100_icon.png");
+                if (!File.Exists(iconPath))
+                {
+                    Debug.LogWarning("[GwtCustomTanks] Icon not found: " + iconPath);
+                    return;
+                }
+                byte[] bytes = File.ReadAllBytes(iconPath);
+                var tex = new Texture2D(2, 2, TextureFormat.ARGB32, false);
+                tex.LoadImage(bytes);
+                tex.wrapMode = TextureWrapMode.Clamp;
+
+                Shader sh = Shader.Find("Unlit/Transparent Colored") ?? Shader.Find("UI/Default") ?? Shader.Find("Sprites/Default");
+                var mat = new Material(sh);
+                mat.mainTexture = tex;
+                dic[Tet100IconId] = mat;
+                Debug.Log("[GwtCustomTanks] Loaded custom icon for TET-100 (" + tex.width + "x" + tex.height + ").");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] EnsureCustomIcon error: " + ex);
+            }
+        }
+
+        // ── 5. Apply real TET-100 3D meshes, DXT1 textures & pivots ───────────
+        public static void ApplyCustomModel(TankModel model)
+        {
+            if (model == null || model.TankData == null || model.TankData.VehicleId != Tet100VehicleId)
+                return;
+
+            try
+            {
+                var pack = LoadTet100Pack();
+                if (pack == null) return;
+
+                // Hull
+                if (model.Hull != null)
+                {
+                    SwapMesh(model.Hull, pack.Meshes[0]);
+                    model.Hull.localPosition = pack.HullOffset;
+                    model.Hull.localRotation = Quaternion.identity;
+                    model.Hull.localScale = Vector3.one;
+                    if (model.HullColliderCollider != null)
+                        model.HullColliderCollider.sharedMesh = pack.Meshes[0];
+                    ApplyTextureToPart(model, model.Hull, "_hullMaterial", pack.Textures[0]);
+                }
+
+                // Turret pivot & mesh
+                if (model.BpTurret != null)
+                {
+                    model.BpTurret.localPosition = pack.TurretPivot;
+                    model.BpTurret.localRotation = Quaternion.identity;
+                    model.BpTurret.localScale = Vector3.one;
+                }
+                if (model.Turret != null)
+                {
+                    SwapMesh(model.Turret, pack.Meshes[1]);
+                    model.Turret.localPosition = Vector3.zero;
+                    model.Turret.localRotation = Quaternion.identity;
+                    model.Turret.localScale = Vector3.one;
+                    if (model.TurretColliderCollider != null)
+                        model.TurretColliderCollider.sharedMesh = pack.Meshes[1];
+                    ApplyTextureToPart(model, model.Turret, "_turretMaterial", pack.Textures[1]);
+                }
+
+                // Gun pivot, mesh & muzzle FirePoint
+                Transform bpGun = model.CurBpGun;
+                if (bpGun != null)
+                {
+                    bpGun.localPosition = pack.GunPivot;
+                    bpGun.localRotation = Quaternion.identity;
+                    bpGun.localScale = Vector3.one;
+                }
+                if (model.Gun != null)
+                {
+                    SwapMesh(model.Gun, pack.Meshes[2]);
+                    model.Gun.localPosition = Vector3.zero;
+                    model.Gun.localRotation = Quaternion.identity;
+                    model.Gun.localScale = Vector3.one;
+                    if (model.GunColliderCollider != null)
+                        model.GunColliderCollider.sharedMesh = pack.Meshes[2];
+                    ApplyTextureToPart(model, model.Gun, "_gunMaterial", pack.Textures[2]);
+
+                    // Hide extra donor gun sub-meshes and move muzzle fire points to +5.835m
+                    foreach (Transform child in model.Gun.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (child == model.Gun) continue;
+                        string n = child.name.ToLowerInvariant();
+                        if (n.Contains("fire") || n.Contains("muzzle") || n.Contains("point"))
+                        {
+                            child.localPosition = pack.FirePoint;
+                        }
+                        else if (child != model.GunCollider)
+                        {
+                            var mf = child.GetComponent<MeshFilter>();
+                            if (mf != null) mf.sharedMesh = null;
+                        }
+                    }
+                }
+
+                // Chassis L & R (includes tracks + road wheels from R213_TET_100)
+                if (model.BpChassisL != null)
+                {
+                    model.BpChassisL.localPosition = Vector3.zero;
+                    model.BpChassisL.localRotation = Quaternion.identity;
+                    model.BpChassisL.localScale = Vector3.one;
+                }
+                if (model.BpChassisR != null)
+                {
+                    model.BpChassisR.localPosition = Vector3.zero;
+                    model.BpChassisR.localRotation = Quaternion.identity;
+                    model.BpChassisR.localScale = Vector3.one;
+                }
+                if (model.ChassisL != null)
+                {
+                    SwapMesh(model.ChassisL, pack.Meshes[3]);
+                    model.ChassisL.localPosition = Vector3.zero;
+                    model.ChassisL.localRotation = Quaternion.identity;
+                    model.ChassisL.localScale = Vector3.one;
+                    if (model.ChassisLColliderCollider != null)
+                        model.ChassisLColliderCollider.sharedMesh = pack.Meshes[3];
+                    ApplyTextureToPart(model, model.ChassisL, "_chassisMaterial", pack.Textures[3]);
+                }
+                if (model.ChassisR != null)
+                {
+                    SwapMesh(model.ChassisR, pack.Meshes[4]);
+                    model.ChassisR.localPosition = Vector3.zero;
+                    model.ChassisR.localRotation = Quaternion.identity;
+                    model.ChassisR.localScale = Vector3.one;
+                    if (model.ChassisRColliderCollider != null)
+                        model.ChassisRColliderCollider.sharedMesh = pack.Meshes[4];
+                    ApplyTextureToPart(model, model.ChassisR, "_chassisMaterial", pack.Textures[3]);
+                }
+                if (model.ChassisLCrash != null) SwapMesh(model.ChassisLCrash, pack.Meshes[3]);
+                if (model.ChassisRCrash != null) SwapMesh(model.ChassisRCrash, pack.Meshes[4]);
+
+                // Hide donor road wheels & decal projectors (TET-100 chassis already carries its own wheels/tracks)
+                HideWheels(model.LeftWheels);
+                HideWheels(model.RightWheels);
+                HideTransform(model.SignProjL);
+                HideTransform(model.SignProjR);
+                HideTransform(model.EmblemProj0);
+                HideTransform(model.EmblemProj1);
+                HideTransform(model.EmblemProj2);
+                HideTransform(model.EmblemProj3);
+
+                Debug.Log("[GwtCustomTanks] Applied R213_TET_100 3D model & textures!");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] ApplyCustomModel error: " + ex);
+            }
+        }
+
+        private static void SwapMesh(Transform t, Mesh m)
+        {
+            if (t == null || m == null) return;
+            var mf = t.GetComponent<MeshFilter>();
+            if (mf != null) mf.sharedMesh = m;
+        }
+
+        private static void ApplyTextureToPart(TankModel model, Transform part, string matFieldName, Texture2D tex)
+        {
+            if (part == null || tex == null) return;
+            var rdr = part.GetComponent<Renderer>();
+            if (rdr == null) return;
+
+            Shader sh = Shader.Find("Diffuse") ?? Shader.Find("Legacy Shaders/Diffuse") ?? Shader.Find("Mobile/Diffuse") ?? Shader.Find("Standard");
+            Material mat;
+            if (sh != null)
+            {
+                mat = new Material(sh);
+                mat.mainTexture = tex;
+                mat.color = Color.white;
+            }
+            else if (rdr.sharedMaterial != null)
+            {
+                mat = new Material(rdr.sharedMaterial);
+                mat.mainTexture = tex;
+                if (mat.HasProperty("_BumpMap")) mat.SetTexture("_BumpMap", null);
+                if (mat.HasProperty("_MaskTex")) mat.SetTexture("_MaskTex", null);
+                if (mat.HasProperty("_DetailTex")) mat.SetTexture("_DetailTex", null);
+            }
+            else
+            {
+                return;
+            }
+            rdr.sharedMaterial = mat;
+
+            var fi = typeof(TankModel).GetField(matFieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+            if (fi != null) fi.SetValue(model, mat);
+        }
+
+        private static void HideWheels(List<Transform> wheels)
+        {
+            if (wheels == null) return;
+            for (int i = 0; i < wheels.Count; i++)
+            {
+                if (wheels[i] == null) continue;
+                wheels[i].localScale = Vector3.zero;
+                var mf = wheels[i].GetComponent<MeshFilter>();
+                if (mf != null) mf.sharedMesh = null;
+            }
+        }
+
+        private static void HideTransform(Transform t)
+        {
+            if (t != null) t.gameObject.SetActive(false);
+        }
+
+        private static MeshPack LoadTet100Pack()
+        {
+            if (_tet100Pack != null) return _tet100Pack;
+            if (_packLoadAttempted) return null;
+            _packLoadAttempted = true;
+
+            string path = GetCustomAssetPath("tet100.gwtmesh");
+            if (!File.Exists(path))
+            {
+                Debug.LogWarning("[GwtCustomTanks] Mesh pack not found: " + path);
+                return null;
+            }
+
+            using (var fs = File.OpenRead(path))
+            using (var br = new BinaryReader(fs))
+            {
+                byte[] magic = br.ReadBytes(4);
+                if (magic.Length != 4 || magic[0] != 'G' || magic[1] != 'W' || magic[2] != 'T' || magic[3] != 'M')
+                    throw new InvalidDataException("Invalid GWTM magic");
+                int ver = br.ReadInt32();
+                if (ver != 1) throw new InvalidDataException("Unsupported GWTM version " + ver);
+
+                var pack = new MeshPack();
+                pack.HullOffset  = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                pack.TurretPivot = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                pack.GunPivot    = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                pack.FirePoint   = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+
+                int meshCount = br.ReadInt32();
+                pack.Meshes = new Mesh[meshCount];
+                string[] names = { "TET100_Hull", "TET100_Turret", "TET100_Gun", "TET100_ChassisL", "TET100_ChassisR" };
+                for (int mi = 0; mi < meshCount; mi++)
+                {
+                    int vcount = br.ReadInt32();
+                    var verts = new Vector3[vcount];
+                    var norms = new Vector3[vcount];
+                    var uvs   = new Vector2[vcount];
+                    for (int i = 0; i < vcount; i++)
+                    {
+                        verts[i] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                        norms[i] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                        uvs[i]   = new Vector2(br.ReadSingle(), br.ReadSingle());
+                    }
+                    int icount = br.ReadInt32();
+                    var idxs = new int[icount];
+                    for (int i = 0; i < icount; i++) idxs[i] = br.ReadInt32();
+
+                    var mesh = new Mesh();
+                    mesh.name = mi < names.Length ? names[mi] : ("TET100_" + mi);
+                    mesh.vertices = verts;
+                    mesh.normals = norms;
+                    mesh.uv = uvs;
+                    mesh.triangles = idxs;
+                    mesh.RecalculateBounds();
+                    pack.Meshes[mi] = mesh;
+                }
+
+                int texCount = br.ReadInt32();
+                pack.Textures = new Texture2D[texCount];
+                for (int ti = 0; ti < texCount; ti++)
+                {
+                    int w = br.ReadInt32();
+                    int h = br.ReadInt32();
+                    int mips = br.ReadInt32();
+                    int fmtId = br.ReadInt32();
+                    int dataLen = br.ReadInt32();
+                    byte[] raw = br.ReadBytes(dataLen);
+
+                    TextureFormat tf = fmtId == 5 ? TextureFormat.DXT5 : TextureFormat.DXT1;
+                    var tex = new Texture2D(w, h, tf, mips > 1);
+                    tex.LoadRawTextureData(raw);
+                    tex.Apply(false, false);
+                    tex.wrapMode = TextureWrapMode.Repeat;
+                    pack.Textures[ti] = tex;
+                }
+
+                _tet100Pack = pack;
+                Debug.Log("[GwtCustomTanks] Loaded tet100.gwtmesh: " + meshCount + " meshes, " + texCount + " DXT1 textures.");
+                return _tet100Pack;
+            }
+        }
+
+        private static string GetCustomAssetPath(string fileName)
+        {
+            string gameRoot = Directory.GetParent(Application.dataPath).FullName;
+            return Path.Combine(Path.Combine(Path.Combine(gameRoot, "AssetBundles"), "custom"), fileName);
+        }
+
+        private static T GetPrivateField<T>(object obj, string fieldName) where T : class
+        {
+            var fi = obj.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+            return fi != null ? fi.GetValue(obj) as T : null;
+        }
+
+        private static T CloneFields<T>(T src) where T : new()
+        {
+            var dst = new T();
+            var fields = typeof(T).GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            for (int i = 0; i < fields.Length; i++)
+            {
+                if (fields[i].IsInitOnly) continue;
+                fields[i].SetValue(dst, fields[i].GetValue(src));
+            }
+            return dst;
+        }
+
+        private static void SetFieldIfExists(object obj, string fieldName, object value)
+        {
+            var fi = obj.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (fi != null && !fi.IsInitOnly)
+            {
+                if (fi.FieldType == typeof(int) && value is float) value = (int)(float)value;
+                else if (fi.FieldType == typeof(float) && value is int) value = (float)(int)value;
+                fi.SetValue(obj, value);
+            }
+        }
+    }
+}

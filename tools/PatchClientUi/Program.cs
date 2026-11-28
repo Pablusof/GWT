@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+using Mono.Cecil.Rocks;
 
 namespace PatchClientUi;
 
@@ -67,6 +68,7 @@ internal static class Program
         PatchActivityWindow(module);
         PatchTankSelectList(module);
         PatchDeathCamera(module);
+        PatchCustomTanks(module, managedDir);
 
         var marker = new TypeDefinition("", PatchMarkerType,
             TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class,
@@ -538,5 +540,142 @@ internal static class Program
         }
 
         Console.WriteLine("Patched DeathCamera.ChangeToDeath & DeathCamera.UpdateDeath -> smooth ally switching & null safety.");
+    }
+
+    private static void PatchCustomTanks(ModuleDefinition module, string managedDir)
+    {
+        string customDll = Path.Combine(managedDir, "GwtCustomTanks.dll");
+        if (!File.Exists(customDll))
+        {
+            Console.WriteLine($"Skipping PatchCustomTanks (GwtCustomTanks.dll not found at {customDll}).");
+            return;
+        }
+
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(managedDir);
+        using var customAsm = AssemblyDefinition.ReadAssembly(customDll, new ReaderParameters { AssemblyResolver = resolver });
+        var modType = customAsm.MainModule.Types.First(t => t.FullName == "GwtCustomTanks.CustomTankMod");
+
+        var mOnTableLoaded    = module.ImportReference(modType.Methods.First(m => m.Name == "OnTableLoaded"));
+        var mEnsureDictionary = module.ImportReference(modType.Methods.First(m => m.Name == "EnsureDictionary"));
+        var mMapAssetVehId    = module.ImportReference(modType.Methods.First(m => m.Name == "MapAssetVehicleId"));
+        var mEnsureCustomIcon = module.ImportReference(modType.Methods.First(m => m.Name == "EnsureCustomIcon"));
+        var mApplyCustomModel = module.ImportReference(modType.Methods.First(m => m.Name == "ApplyCustomModel"));
+        var mIsCustomMove     = module.ImportReference(modType.Methods.First(m => m.Name == "IsCustomTankMove"));
+
+        // 1. Hook GameTableMgr.FillDictionaryFromArray -> call CustomTankMod.OnTableLoaded(this, tableName) before every ret
+        var tTableMgr = module.Types.First(t => t.Name == "GameTableMgr");
+        var mFillDic = tTableMgr.Methods.First(m => m.Name == "FillDictionaryFromArray");
+        {
+            mFillDic.Body.SimplifyMacros();
+            var il = mFillDic.Body.GetILProcessor();
+            var rets = mFillDic.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+            foreach (var r in rets)
+            {
+                var start = il.Create(OpCodes.Ldarg_0);
+                RedirectBranches(mFillDic.Body.Instructions, r, start);
+                il.InsertBefore(r, start);
+                il.InsertBefore(r, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(r, il.Create(OpCodes.Call, mOnTableLoaded));
+            }
+            mFillDic.Body.OptimizeMacros();
+        }
+
+        // 2. Hook GameTableMgr.GetDirString(string) -> call CustomTankMod.EnsureDictionary(this) at start
+        var mGetDir = tTableMgr.Methods.First(m => m.Name == "GetDirString" && m.Parameters.Count == 1);
+        {
+            mGetDir.Body.SimplifyMacros();
+            var il = mGetDir.Body.GetILProcessor();
+            var first = mGetDir.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, mEnsureDictionary));
+            mGetDir.Body.OptimizeMacros();
+        }
+
+        // 3. Hook PathManager.GetTankURL(TankData, ResourceType) -> redirect TankData.VehicleId via MapAssetVehicleId
+        var tPathMgr = module.Types.First(t => t.Name == "PathManager");
+        var mGetTankUrl = tPathMgr.Methods.First(m => m.Name == "GetTankURL" && m.Parameters.Count == 2);
+        {
+            mGetTankUrl.Body.SimplifyMacros();
+            var il = mGetTankUrl.Body.GetILProcessor();
+            var vehLoads = mGetTankUrl.Body.Instructions
+                .Where(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference fr && fr.Name == "VehicleId")
+                .ToList();
+            foreach (var ld in vehLoads)
+                il.InsertAfter(ld, il.Create(OpCodes.Call, mMapAssetVehId));
+            mGetTankUrl.Body.OptimizeMacros();
+            Console.WriteLine($"Patched PathManager.GetTankURL: redirected {vehLoads.Count} VehicleId loads.");
+        }
+
+        // 4. Hook ResourcesManager.RetrieveUIMaterial(int, UITexture, ...) -> call EnsureCustomIcon(this, id) at start
+        var tResMgr = module.Types.First(t => t.Name == "ResourcesManager");
+        var mRetUi = tResMgr.Methods.First(m => m.Name == "RetrieveUIMaterial" && m.Parameters.Count >= 2 && m.Parameters[0].ParameterType.MetadataType == MetadataType.Int32);
+        {
+            mRetUi.Body.SimplifyMacros();
+            var il = mRetUi.Body.GetILProcessor();
+            var first = mRetUi.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Call, mEnsureCustomIcon));
+            mRetUi.Body.OptimizeMacros();
+        }
+
+        // 5. Hook TankModel.Init(PlayerProxy, TankNation, TankData) -> call ApplyCustomModel(this) right before `return true;`
+        var tTankModel = module.Types.First(t => t.Name == "TankModel");
+        var mTankInit = tTankModel.Methods.First(m => m.Name == "Init" && m.Parameters.Count == 3);
+        {
+            mTankInit.Body.SimplifyMacros();
+            var il = mTankInit.Body.GetILProcessor();
+            var lastRet = mTankInit.Body.Instructions.Last(i => i.OpCode == OpCodes.Ret);
+            var ldTrue = lastRet.Previous; // ldc.i4.1 right before final ret
+            var start = il.Create(OpCodes.Ldarg_0);
+            RedirectBranches(mTankInit.Body.Instructions, ldTrue, start);
+            il.InsertBefore(ldTrue, start);
+            il.InsertBefore(ldTrue, il.Create(OpCodes.Call, mApplyCustomModel));
+            mTankInit.Body.OptimizeMacros();
+        }
+
+        // 6. Hook TrackSkinningMeshGenerator so donor wheel skinning / UV scroll doesn't mangle custom 3D chassis
+        var tTrackGen = module.Types.First(t => t.Name == "TrackSkinningMeshGenerator");
+        var fIsAct = tTrackGen.Fields.First(f => f.Name == "_isAct");
+        var mTrackGen = tTrackGen.Methods.First(m => m.Name == "Generate" && m.Parameters.Count == 2);
+        {
+            mTrackGen.Body.SimplifyMacros();
+            var il = mTrackGen.Body.GetILProcessor();
+            var first = mTrackGen.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Call, mIsCustomMove));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            mTrackGen.Body.OptimizeMacros();
+        }
+        var mTrackUv = tTrackGen.Methods.First(m => m.Name == "UpdateRemoteWheelNChassisUV" && m.Parameters.Count == 0);
+        {
+            mTrackUv.Body.SimplifyMacros();
+            var il = mTrackUv.Body.GetILProcessor();
+            var first = mTrackUv.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fIsAct));
+            il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            mTrackUv.Body.OptimizeMacros();
+        }
+
+        Console.WriteLine("Patched CustomTanks hooks (GameTableMgr, PathManager, ResourcesManager, TankModel, TrackSkinning) -> TET-100 ready!");
+    }
+
+    private static void RedirectBranches(Mono.Collections.Generic.Collection<Instruction> instrs, Instruction oldTarget, Instruction newTarget)
+    {
+        foreach (var ins in instrs)
+        {
+            if (ins.Operand == oldTarget)
+                ins.Operand = newTarget;
+            else if (ins.Operand is Instruction[] arr)
+            {
+                for (int i = 0; i < arr.Length; i++)
+                    if (arr[i] == oldTarget) arr[i] = newTarget;
+            }
+        }
     }
 }

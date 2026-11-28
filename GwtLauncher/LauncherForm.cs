@@ -52,6 +52,12 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.4", "28 ноября 2026", "НОВЫЙ ТАНК", SpaceTheme.AccentGreen, new[]
+        {
+            "Перенесён советский сверхтяжёлый танк X уровня ТЭТ-100 (ID 211) из «Мира Танков» с оригинальной 3D-моделью, DXT1-текстурами и иконкой.",
+            "Реальные ТТХ ТЭТ-100: 2900 ХП, броня корпуса 250/150/200, башни 280/220/200, орудие 130 мм С-26БМ (барабан на 2 снаряда, УВН -8°/+30°), скорость 25/15 км/ч.",
+            "Танк доступен в ветке/магазине СССР и в Чит-панели лаунчера (поиск «TET100» или ID 211).",
+        }),
         new("v1.5.3", "28 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
         {
             "В итогах боя теперь корректно передаётся причина завершения (уничтожение всех врагов vs захват базы).",
