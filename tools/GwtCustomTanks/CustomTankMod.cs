@@ -46,6 +46,7 @@ namespace GwtCustomTanks
         private static bool _packLoadAttempted;
         private static bool _dictInjected;
         private static bool _voiceFallbackApplied;
+        private static bool _hiddenMapsUnlocked;
 
         // ── 1. Map custom VehicleId -> donor AssetBundle VehicleId ────────────
         public static int MapAssetVehicleId(int vehicleId)
@@ -233,6 +234,11 @@ namespace GwtCustomTanks
                         Debug.Log("[GwtCustomTanks] Registered TET-100 (id=211) in _vehicleDic.");
                     }
                     EnsureCrewVoiceFallbacks(mgr);
+                    UnlockHiddenMaps(mgr);
+                }
+                else if (tableName == "battlemap")
+                {
+                    UnlockHiddenMaps(mgr);
                 }
                 else if (tableName == "voice")
                 {
@@ -271,6 +277,48 @@ namespace GwtCustomTanks
             {
                 Debug.LogWarning("[GwtCustomTanks] OnTableLoaded(" + tableName + ") error: " + ex);
             }
+        }
+
+        // Unlock 3 hidden full scenes present in AssetBundles/17/ (018 GreatCanyon,
+        // 019 WinterForest, 024 Lion) whose Table_Battlemap.Mapasset was redirected to "Berlin".
+        private static void UnlockHiddenMaps(GameTableMgr mgr)
+        {
+            if (_hiddenMapsUnlocked || mgr == null) return;
+            try
+            {
+                var dic = GetPrivateField<Dictionary<int, Table_Battlemap>>(mgr, "_battlemapDic");
+                if (dic == null || dic.Count == 0) return;
+                _hiddenMapsUnlocked = true;
+
+                int patched = 0;
+                patched += PatchBattlemapAsset(dic, 47, "GreatCanyon",  "GreatCanyon.raw",  true);
+                patched += PatchBattlemapAsset(dic, 48, "GreatCanyon",  "GreatCanyon.raw",  true);
+                patched += PatchBattlemapAsset(dic, 49, "GreatCanyon",  "GreatCanyon.raw",  true);
+                patched += PatchBattlemapAsset(dic, 50, "GreatCanyon",  "GreatCanyon.raw",  true);
+                patched += PatchBattlemapAsset(dic, 51, "WinterForest", "WinterForest.raw", false);
+                patched += PatchBattlemapAsset(dic, 52, "WinterForest", "WinterForest.raw", false);
+                patched += PatchBattlemapAsset(dic, 53, "WinterForest", "WinterForest.raw", false);
+                patched += PatchBattlemapAsset(dic, 54, "WinterForest", "WinterForest.raw", false);
+                patched += PatchBattlemapAsset(dic, 70, "Lion",         "Lion.raw",         false);
+
+                if (patched > 0)
+                    Debug.Log("[GwtCustomTanks] Unlocked hidden battlemaps (GreatCanyon/WinterForest/Lion): " + patched + " entries.");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] UnlockHiddenMaps error: " + ex);
+            }
+        }
+
+        private static int PatchBattlemapAsset(Dictionary<int, Table_Battlemap> dic, int mapId, string asset, string heightMap, bool fillLargeGps)
+        {
+            Table_Battlemap m;
+            if (!dic.TryGetValue(mapId, out m) || m == null) return 0;
+            m.Mapasset = asset;
+            m.height_Map = heightMap;
+            if (fillLargeGps && string.IsNullOrEmpty(m.gps_large_map) && !string.IsNullOrEmpty(m.gps_map))
+                m.gps_large_map = m.gps_map;
+            return 1;
         }
 
         private static void InjectModuleResearch(GameTableMgr mgr)

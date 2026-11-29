@@ -168,6 +168,20 @@ public class RoomServer : GameServer
                 }
                 break;
 
+            case 70: // Lion (big) canal bridges
+                if (((x >= 569f && x <= 597f) || (x >= 703f && x <= 731f)) && z >= 885f && z <= 932f)
+                {
+                    float t = (z - 885f) / 47f;
+                    deckY = 69.9f - 3.3f * t;
+                    return true;
+                }
+                if (((x >= 186f && x <= 214f) || (x >= 1086f && x <= 1114f)) && z >= 930f && z <= 960f)
+                {
+                    deckY = 62.0f;
+                    return true;
+                }
+                break;
+
             case 74: // SmallLion canal bridges
                 if (((x >= 369f && x <= 395f) || (x >= 503f && x <= 531f)) && z >= 580f && z <= 618f)
                 {
@@ -521,6 +535,84 @@ public class RoomServer : GameServer
             Team1: new(XCenter: 551f, XHalfSpread: 8f, ZCenter: 784f, ZHalfSpread: 8f, Y: 28f),
             Obstacles: Array.Empty<ObstacleBox>()),
 
+        // ── v1.5.13: 11 дополнительных боевых карт из AssetBundles/17/ ────────
+        // map 12 = Ледяная Долина (Dota, bundle 008). Официальные спавны из Table_Coordinates, высота из TerrainData.
+        [12] = new(12, "Ледяная Долина",
+            XMin: 97, XMax: 897, ZMin: 103, ZMax: 903,
+            Team0: new(XCenter: 173.7f, XHalfSpread: 8f, ZCenter: 165.6f, ZHalfSpread: 8f, Y: 32.0f),
+            Team1: new(XCenter: 837.9f, XHalfSpread: 8f, ZCenter: 837.2f, ZHalfSpread: 8f, Y: 32.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 31 = Тель-Эль-Аккакир (Aqqaqir, bundle 011). Официальные спавны из Table_Coordinates, высота из TerrainData.
+        [31] = new(31, "Тель-Эль-Аккакир",
+            XMin: 100, XMax: 900, ZMin: 100, ZMax: 900,
+            Team0: new(XCenter: 789.0f, XHalfSpread: 8f, ZCenter: 190.8f, ZHalfSpread: 8f, Y: 27.0f),
+            Team1: new(XCenter: 221.5f, XHalfSpread: 8f, ZCenter: 816.0f, ZHalfSpread: 8f, Y: 27.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 35 = Битва двух твердынь (StrongholdsBattle, bundle 014). Официальные спавны из Table_Coordinates, высота из TerrainData.
+        [35] = new(35, "Битва двух твердынь",
+            XMin: 50, XMax: 800, ZMin: 50, ZMax: 800,
+            Team0: new(XCenter: 426.4f, XHalfSpread: 8f, ZCenter: 116.2f, ZHalfSpread: 8f, Y: 36.6f),
+            Team1: new(XCenter: 428.2f, XHalfSpread: 8f, ZCenter: 733.0f, ZHalfSpread: 8f, Y: 39.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 39 = Тихая Долина (SilentValley, bundle 015). Официальные спавны из Table_Coordinates, высота из TerrainData.
+        [39] = new(39, "Тихая Долина",
+            XMin: 40, XMax: 760, ZMin: 40, ZMax: 760,
+            Team0: new(XCenter: 351.3f, XHalfSpread: 8f, ZCenter: 144.8f, ZHalfSpread: 8f, Y: 52.0f),
+            Team1: new(XCenter: 373.3f, XHalfSpread: 8f, ZCenter: 669.4f, ZHalfSpread: 8f, Y: 52.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 47 = Великий каньон (GreatCanyon, bundle 018 — разблокирован через CustomTankMod).
+        [47] = new(47, "Великий каньон",
+            XMin: 50, XMax: 550, ZMin: 50, ZMax: 550,
+            Team0: new(XCenter: 466.5f, XHalfSpread: 8f, ZCenter: 128.1f, ZHalfSpread: 8f, Y: 37.0f),
+            Team1: new(XCenter: 157.9f, XHalfSpread: 8f, ZCenter: 482.6f, ZHalfSpread: 8f, Y: 37.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 51 = Зимний лес (WinterForest, bundle 019 — разблокирован через CustomTankMod).
+        [51] = new(51, "Зимний лес",
+            XMin: 100, XMax: 900, ZMin: 100, ZMax: 900,
+            Team0: new(XCenter: 222.1f, XHalfSpread: 8f, ZCenter: 204.7f, ZHalfSpread: 8f, Y: 22.0f),
+            Team1: new(XCenter: 218.2f, XHalfSpread: 8f, ZCenter: 773.4f, ZHalfSpread: 8f, Y: 22.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 55 = Старый мост (TheOldBridge, bundle 021).
+        [55] = new(55, "Старый мост",
+            XMin: 100, XMax: 900, ZMin: 100, ZMax: 900,
+            Team0: new(XCenter: 788.2f, XHalfSpread: 8f, ZCenter: 780.4f, ZHalfSpread: 8f, Y: 32.0f),
+            Team1: new(XCenter: 164.9f, XHalfSpread: 8f, ZCenter: 192.6f, ZHalfSpread: 8f, Y: 32.0f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 59 = Маяк (Lighthouse, bundle 022).
+        [59] = new(59, "Маяк",
+            XMin: 100, XMax: 900, ZMin: 100, ZMax: 900,
+            Team0: new(XCenter: 221.5f, XHalfSpread: 8f, ZCenter: 771.3f, ZHalfSpread: 8f, Y: 21.8f),
+            Team1: new(XCenter: 226.3f, XHalfSpread: 8f, ZCenter: 197.4f, ZHalfSpread: 8f, Y: 22.4f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 63 = Аль Карфаг (AlKarfag, bundle 023, большая карта 2000×2000).
+        [63] = new(63, "Аль Карфаг",
+            XMin: 300, XMax: 1700, ZMin: 300, ZMax: 1700,
+            Team0: new(XCenter: 1553.1f, XHalfSpread: 8f, ZCenter: 1457.4f, ZHalfSpread: 8f, Y: 56.8f),
+            Team1: new(XCenter: 529.0f, XHalfSpread: 8f, ZCenter: 471.2f, ZHalfSpread: 8f, Y: 56.3f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 68 = Аль Карфаг (город) (AlKarfag, bundle 023, городской сектор).
+        [68] = new(68, "Аль Карфаг (город)",
+            XMin: 375, XMax: 1125, ZMin: 958, ZMax: 1708,
+            Team0: new(XCenter: 428.5f, XHalfSpread: 8f, ZCenter: 1283.3f, ZHalfSpread: 8f, Y: 82.4f),
+            Team1: new(XCenter: 858.5f, XHalfSpread: 8f, ZCenter: 1642.5f, ZHalfSpread: 8f, Y: 88.2f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
+        // map 70 = Лион (большой, bundle 024 — разблокирован через CustomTankMod).
+        [70] = new(70, "Лион",
+            XMin: 175, XMax: 1125, ZMin: 175, ZMax: 1125,
+            Team0: new(XCenter: 276.4f, XHalfSpread: 8f, ZCenter: 634.8f, ZHalfSpread: 8f, Y: 66.2f),
+            Team1: new(XCenter: 1043.7f, XHalfSpread: 8f, ZCenter: 641.8f, ZHalfSpread: 8f, Y: 65.8f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
         // MapId=5 = TrainingGround in client — excluded from all arrays
     };
 
@@ -556,6 +648,17 @@ public class RoomServer : GameServer
         { 74, 2 },
         { 78, 2 },
         { 30, 1 },
+        { 12, 1 }, // Ледяная Долина
+        { 31, 3 }, // Тель-Эль-Аккакир
+        { 35, 2 }, // Битва двух твердынь
+        { 39, 2 }, // Тихая Долина
+        { 47, 2 }, // Великий каньон
+        { 51, 1 }, // Зимний лес
+        { 55, 1 }, // Старый мост
+        { 59, 1 }, // Маяк
+        { 63, 3 }, // Аль Карфаг
+        { 68, 3 }, // Аль Карфаг (город)
+        { 70, 2 }, // Лион (большой)
     };
 
     /// <summary>
@@ -1677,7 +1780,11 @@ public class RoomServer : GameServer
     // Maps in rotation. Склад removed (terrain issues). Кан (Caen, id=5) added back.
     // MapId 5 = TrainingGround (client-confirmed) — excluded
     // MapId 9 = Кан/Normandy test (based on EnMapName.Normandy=9)
-    private static readonly byte[] NormalMapIds  = { 1, 2, 3, 9, 10, 11, 29, 43, 74, 78 }; // +Берлин(3), Ледяной мир(43), Лион(74), Склад(78). Сталинград(30) — только в обороне.
+    private static readonly byte[] NormalMapIds =
+    {
+        1, 2, 3, 9, 10, 12, 29, 31, 35, 39,
+        43, 47, 51, 55, 59, 63, 68, 70, 74, 78
+    }; // Все 20 боевых карт (без дубля 11); Сталинград(30) — только в обороне.
     // MapId=10 turned out NOT to be Stalingrad — the client loads a desert city
     // ("Город в пустыне") for it, so the Stalingrad-terrain spawn I computed was on
     // the wrong map. Defense is back on map 4 (the one the player could actually
