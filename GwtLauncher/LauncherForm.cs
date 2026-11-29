@@ -52,6 +52,10 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.11", "29 ноября 2026", "БАЛАНС", SpaceTheme.AccentCyan, new[]
+        {
+            "ТЭТ-100: возвращена стрельба очередью по 2 снаряда (fire_count = 2, fire_cd = 0.35 с) — 350 урона за снаряд = ровно 700 урона за каждую очередь/кассету (2 кассеты в барабане = 1400 урона, КД внутри барабана 4 с, полная перезарядка 12 с).",
+        }),
         new("v1.5.10", "29 ноября 2026", "БАЛАНС", SpaceTheme.AccentCyan, new[]
         {
             "ТЭТ-100: выделены собственные снаряды орудия 130 мм С-26БМ (ID 911/912/913) с уроном 700 ед. на каждый снаряд кассеты (1400 урона с барабана, без влияния на Объект 279).",

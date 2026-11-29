@@ -184,8 +184,8 @@ namespace GwtCustomTanks
                         g.use_vehicle = Tet100VehicleId.ToString();
                         g.clip_count = 2;
                         g.clip_cd = 4f;
-                        g.fire_count = 0;
-                        SetFieldIfExists(g, "fire_cd", 0f);
+                        g.fire_count = 2;
+                        SetFieldIfExists(g, "fire_cd", 0.35f);
                         dic[Tet100GunId] = g;
                     }
                     InjectTet100Shells(mgr);
@@ -300,9 +300,10 @@ namespace GwtCustomTanks
         {
             var dic = GetPrivateField<Dictionary<int, Table_Shell>>(mgr, "_shellDic");
             if (dic == null || dic.Count == 0) return;
-            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 700);
-            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 700);
-            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 700);
+            // 2-shell burst (fire_count=2): 350 damage per shell = 700 damage per cassette/burst
+            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 350);
+            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 350);
+            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 350);
         }
 
         private static void InjectShellClone(Dictionary<int, Table_Shell> dic, int donorId, int newId, int damageHp)
