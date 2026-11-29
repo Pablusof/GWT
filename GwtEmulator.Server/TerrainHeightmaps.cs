@@ -118,6 +118,7 @@ public static class TerrainHeightmaps
         [9] = _hm002, // Caen
         [10] = _hm007, // DesertCity (alm)
         [11] = _hm007, // DesertCity 2 (alm)
+        [26] = _hm009, // Normandy (Standard 1-base)
         [29] = _hm009, // Normandy
         [30] = _hm010, // Stalingrad
         [43] = _hm017, // Iceworld

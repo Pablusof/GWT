@@ -2325,17 +2325,89 @@ public class PK_CR_SceneInfoDir : BaseRequest
 [MessagePortal(TkMsgType.NM_RC_BaseState)]
 public class PK_RC_BaseState : BaseRequest
 {
-    public byte Team;
-    public int BaseHp;
-    public int BaseMaxHp;
+    // Клиент (Assembly-CSharp.cs:45089): Side (0=Group0, 1=Group1, 2=никто), IsReconnect (0/1).
+    public byte Side;
+    public byte IsReconnect;
 
     public PK_RC_BaseState() => MsgType = TkMsgType.NM_RC_BaseState;
 
+    public override IRequest ReadByte(ByteArray byteArray)
+    {
+        Side        = byteArray.ReadByte();
+        IsReconnect = byteArray.ReadByte();
+        return this;
+    }
+
     public override void WriteByte(ByteArray byteArray)
     {
-        byteArray.WriteByte(Team);
-        byteArray.WriteInt(BaseHp);
-        byteArray.WriteInt(BaseMaxHp);
+        byteArray.WriteByte(Side);
+        byteArray.WriteByte(IsReconnect);
+    }
+}
+
+[MessagePortal(TkMsgType.NM_RC_OccupyValue)]
+public class PK_RC_OccupyValue : BaseRequest
+{
+    // Клиент (Assembly-CSharp.cs:45722): OccupyValue (0..360, нейтраль 180; 0=победа Group0, 360=победа Group1), LeftTime (сек, -1=нет).
+    public ushort OccupyValue;
+    public short  LeftTime;
+
+    public PK_RC_OccupyValue() => MsgType = TkMsgType.NM_RC_OccupyValue;
+
+    public override IRequest ReadByte(ByteArray byteArray)
+    {
+        OccupyValue = byteArray.ReadUShort();
+        LeftTime    = byteArray.ReadShort();
+        return this;
+    }
+
+    public override void WriteByte(ByteArray byteArray)
+    {
+        byteArray.WriteUShort(OccupyValue);
+        byteArray.WriteShort(LeftTime);
+    }
+}
+
+[MessagePortal(TkMsgType.NM_RC_LockOccupyValue)]
+public class PK_RC_LockOccupyValue : BaseRequest
+{
+    // Клиент (Assembly-CSharp.cs:43375): GroupId (0/1), LockTime (сек).
+    public byte GroupId;
+    public byte LockTime;
+
+    public PK_RC_LockOccupyValue() => MsgType = TkMsgType.NM_RC_LockOccupyValue;
+
+    public override IRequest ReadByte(ByteArray byteArray)
+    {
+        GroupId  = byteArray.ReadByte();
+        LockTime = byteArray.ReadByte();
+        return this;
+    }
+
+    public override void WriteByte(ByteArray byteArray)
+    {
+        byteArray.WriteByte(GroupId);
+        byteArray.WriteByte(LockTime);
+    }
+}
+
+[MessagePortal(TkMsgType.NM_RC_UnLockOccupyValue)]
+public class PK_RC_UnLockOccupyValue : BaseRequest
+{
+    // Клиент (Assembly-CSharp.cs:43421): GroupId (0/1).
+    public byte GroupId;
+
+    public PK_RC_UnLockOccupyValue() => MsgType = TkMsgType.NM_RC_UnLockOccupyValue;
+
+    public override IRequest ReadByte(ByteArray byteArray)
+    {
+        GroupId = byteArray.ReadByte();
+        return this;
+    }
+
+    public override void WriteByte(ByteArray byteArray)
+    {
+        byteArray.WriteByte(GroupId);
     }
 }
 

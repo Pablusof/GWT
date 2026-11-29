@@ -446,6 +446,12 @@ public class RoomServer : GameServer
         // spawns are gone. Note: the inland forest is higher ground, so bots that
         // wander there may clip low — the main playable diagonal is ~Y28. Boxes:
         // obstacles/map_29.txt (also embedded).
+        [26] = new(26, "Нормандия",
+            XMin: 50, XMax: 1000, ZMin: 50, ZMax: 950,
+            Team0: new(XCenter: 170f, XHalfSpread: 5f, ZCenter: 171f, ZHalfSpread: 5f, Y: 30f),
+            Team1: new(XCenter: 799f, XHalfSpread: 5f, ZCenter: 835f, ZHalfSpread: 5f, Y: 30f),
+            Obstacles: Array.Empty<ObstacleBox>()),
+
         [29] = new(29, "Нормандия",
             XMin: 50, XMax: 1000, ZMin: 50, ZMax: 950,
             Team0: new(XCenter: 170f, XHalfSpread: 5f, ZCenter: 171f, ZHalfSpread: 5f, Y: 30f),
@@ -639,6 +645,7 @@ public class RoomServer : GameServer
         { 9, 2 },
         { 10, 3 },
         { 11, 3 },
+        { 26, 2 },
         { 29, 2 },
         { 43, 1 },
         { 74, 2 },
@@ -986,6 +993,7 @@ public class RoomServer : GameServer
         10 => group == 0 ? (ushort)756  : (ushort)786,
         11 => group == 0 ? (ushort)756  : (ushort)786,
         12 => group == 0 ? (ushort)449  : (ushort)479,
+        26 => group == 0 ? (ushort)583  : (ushort)613,
         29 => group == 0 ? (ushort)583  : (ushort)613,
         30 => (ushort)646,
         31 => group == 0 ? (ushort)659  : (ushort)690,
@@ -1919,9 +1927,9 @@ public class RoomServer : GameServer
     // MapId 9 = Кан/Normandy test (based on EnMapName.Normandy=9)
     private static readonly byte[] NormalMapIds =
     {
-        1, 2, 3, 9, 10, 12, 29, 31, 35, 39,
+        1, 2, 3, 9, 10, 12, 26, 31, 35, 39,
         43, 47, 51, 55, 59, 63, 68, 70, 74, 78
-    }; // Все 20 боевых карт (без дубля 11); Сталинград(30) — только в обороне.
+    }; // Все 20 боевых карт (Нормандия=26 с кругом захвата базы; без дубля 11); Сталинград(30) — только в обороне.
     // MapId=10 turned out NOT to be Stalingrad — the client loads a desert city
     // ("Город в пустыне") for it, so the Stalingrad-terrain spawn I computed was on
     // the wrong map. Defense is back on map 4 (the one the player could actually
@@ -3360,6 +3368,19 @@ public class RoomServer : GameServer
         }
 
         SendLoginSuccessForPlayer(player, room, mode, littleBattleMode, warModel);
+        if (SupportsBaseCapture(mode) && (room.OccupySide != 2 || MathF.Abs(room.OccupyValue - OccupyNeutral) > 0.5f))
+        {
+            try
+            {
+                player.Session.Send(new PK_RC_BaseState { Side = room.OccupySide, IsReconnect = 1 });
+                player.Session.Send(new PK_RC_OccupyValue
+                {
+                    OccupyValue = (ushort)Math.Clamp((int)MathF.Round(room.OccupyValue), 0, (int)OccupyMax),
+                    LeftTime    = -1,
+                });
+            }
+            catch { }
+        }
         if (mode == BattleGameMode.Defense && room.CurrentWave > 0)
         {
             try
@@ -8635,7 +8656,11 @@ public class RoomServer : GameServer
 
         target.CurHp        = Math.Max(0, target.CurHp - damage);
         attacker.TotalDamage += damage;
-        if (damage > 0) attacker.HitCount++;
+        if (damage > 0)
+        {
+            attacker.HitCount++;
+            OnTankDamagedInBaseCapture(room, target, damage);
+        }
 
         // ── v12: счётчики послебоевой статистики ────────────────────────────────
         if (damage > 0)
@@ -9249,6 +9274,215 @@ public class RoomServer : GameServer
         try { session.Send(new PK_RC_TimeCountDown { TimeLeft = left }); } catch { }
     }
 
+    // ─────────────────────────── base capture (stronghold) ─────────────────────
+    public readonly record struct CaptureZone(float X, float Z, float Radius);
+
+    // Официальные круги захвата (Table_Battlemap.stronghold -> Table_Coordinates) из клиентского level0.
+    // В Table_Battlefield (BattleFieldId=1): Param1=0 (победа Group0), Param2=360 (победа Group1), Param3=180 (нейтраль 50%).
+    public static readonly Dictionary<byte, CaptureZone> MapCaptureZones = new()
+    {
+        [1]  = new(410.9f,  417.0f, 28f), // Москва
+        [2]  = new(660.8f,  485.5f, 48f), // Закавказье
+        [3]  = new(488.4f,  401.4f, 48f), // Берлин
+        [9]  = new(311.6f,  508.7f, 27f), // Кан
+        [10] = new(587.0f,  450.2f, 22f), // Город в пустыне
+        [11] = new(587.0f,  450.2f, 22f), // Горящие пески
+        [12] = new(536.4f,  494.3f, 48f), // Ледяная Долина
+        [26] = new(484.2f,  521.0f, 48f), // Нормандия
+        [29] = new(484.2f,  521.0f, 48f), // Нормандия (legacy alias)
+        [31] = new(615.8f,  597.2f, 34f), // Тель-Эль-Аккакир
+        [35] = new(396.1f,  425.3f, 33f), // Битва двух твердынь
+        [39] = new(495.9f,  405.7f, 19f), // Тихая Долина
+        [43] = new(401.4f,  410.6f, 30f), // Ледяной мир
+        [47] = new(208.5f,  227.8f, 20f), // Великий каньон
+        [51] = new(558.9f,  494.0f, 48f), // Зимний лес
+        [55] = new(463.0f,  486.0f, 25f), // Старый мост
+        [59] = new(579.1f,  501.6f, 25f), // Маяк
+        [63] = new(1194.0f, 856.0f, 25f), // Аль Карфаг
+        [68] = new(945.0f, 1082.0f, 25f), // Аль Карфаг (город)
+        [70] = new(668.0f,  642.0f, 25f), // Лион (большой)
+        [74] = new(450.0f,  450.0f, 25f), // Вьё-Лион
+        [78] = new(560.0f,  500.0f, 25f), // Склад
+    };
+
+    public const float OccupyNeutral = 180f;
+    public const float OccupyMax     = 360f;
+
+    private static bool SupportsBaseCapture(BattleGameMode mode) =>
+        mode == BattleGameMode.BaseCapture || mode == BattleGameMode.Simplified;
+
+    private void ProcessBaseCaptureTick(BattleRoom room)
+    {
+        if (room.BattleEnded || !SupportsBaseCapture(room.GameMode)) return;
+        if (DateTime.UtcNow < room.CombatStartUtc) return;
+        if (!MapCaptureZones.TryGetValue(room.MapId, out var zone)) return;
+
+        float rSq = zone.Radius * zone.Radius;
+        var inZone0 = new List<RoomPlayer>();
+        var inZone1 = new List<RoomPlayer>();
+        foreach (var p in room.Players.Values)
+        {
+            if (p.IsDead || p.CurHp <= 0) continue;
+            float dx = p.PosX - zone.X;
+            float dz = p.PosZ - zone.Z;
+            if (dx * dx + dz * dz <= rSq)
+            {
+                if (p.Group == 0) inZone0.Add(p);
+                else if (p.Group == 1) inZone1.Add(p);
+            }
+        }
+
+        byte? winnerGroup = null;
+        var toSend = new List<BaseRequest>(4);
+        var now = DateTime.UtcNow;
+
+        lock (room.OccupyLock)
+        {
+            if (room.BattleEnded) return;
+
+            bool c0 = inZone0.Count > 0;
+            bool c1 = inZone1.Count > 0;
+
+            if (now < room.OccupyLockUntilUtc)
+            {
+                // Захват временно заморожен после сбития уроном
+                return;
+            }
+
+            if (c0 && c1)
+            {
+                // Обе команды в круге — захват заморожен (оспаривается)
+                if (!room.OccupyLocked)
+                {
+                    byte lockGrp = room.OccupySide < 2 ? room.OccupySide : (byte)0;
+                    room.OccupyLocked = true;
+                    room.OccupyLockedGroup = lockGrp;
+                    toSend.Add(new PK_RC_LockOccupyValue { GroupId = lockGrp, LockTime = 3 });
+                }
+                if (room.OccupySide != 2)
+                {
+                    room.OccupySide = 2;
+                    toSend.Add(new PK_RC_BaseState { Side = 2, IsReconnect = 0 });
+                }
+            }
+            else if (c0 || c1)
+            {
+                if (room.OccupyLocked)
+                {
+                    room.OccupyLocked = false;
+                    toSend.Add(new PK_RC_UnLockOccupyValue { GroupId = room.OccupyLockedGroup });
+                }
+
+                byte capGroup = c0 ? (byte)0 : (byte)1;
+                var cappers = c0 ? inZone0 : inZone1;
+                int effectiveCount = Math.Min(3, cappers.Count);
+                float delta = effectiveCount * 3.0f; // 1 танк = 3/с (60 с от 50% до 100%), 2 = 6/с (30 с), 3+ = 9/с (20 с)
+
+                if (room.OccupySide != capGroup)
+                {
+                    room.OccupySide = capGroup;
+                    toSend.Add(new PK_RC_BaseState { Side = capGroup, IsReconnect = 0 });
+                }
+
+                if (capGroup == 0)
+                    room.OccupyValue = MathF.Max(0f, room.OccupyValue - delta);
+                else
+                    room.OccupyValue = MathF.Min(OccupyMax, room.OccupyValue + delta);
+
+                int pts = (int)MathF.Round(delta);
+                foreach (var cp in cappers)
+                {
+                    cp.OccupyValue += pts;
+                    cp.Score       += pts;
+                }
+
+                float remaining = capGroup == 0 ? room.OccupyValue : (OccupyMax - room.OccupyValue);
+                short leftSec = (short)Math.Clamp((int)MathF.Ceiling(remaining / delta), 0, 300);
+                toSend.Add(new PK_RC_OccupyValue
+                {
+                    OccupyValue = (ushort)Math.Clamp((int)MathF.Round(room.OccupyValue), 0, (int)OccupyMax),
+                    LeftTime    = leftSec,
+                });
+
+                if (room.OccupyValue <= 0f)
+                    winnerGroup = 0;
+                else if (room.OccupyValue >= OccupyMax)
+                    winnerGroup = 1;
+            }
+            else
+            {
+                if (room.OccupyLocked)
+                {
+                    room.OccupyLocked = false;
+                    toSend.Add(new PK_RC_UnLockOccupyValue { GroupId = room.OccupyLockedGroup });
+                }
+                if (room.OccupySide != 2)
+                {
+                    room.OccupySide = 2;
+                    toSend.Add(new PK_RC_BaseState { Side = 2, IsReconnect = 0 });
+                    toSend.Add(new PK_RC_OccupyValue
+                    {
+                        OccupyValue = (ushort)Math.Clamp((int)MathF.Round(room.OccupyValue), 0, (int)OccupyMax),
+                        LeftTime    = -1,
+                    });
+                }
+            }
+        }
+
+        foreach (var pkt in toSend)
+            BroadcastToRoom(room, pkt);
+
+        if (winnerGroup.HasValue)
+        {
+            Console.WriteLine($"[RS] Base captured! Room={room.RoomGUID} Map={room.MapId} Winner=Group{winnerGroup.Value}");
+            EndBattle(room, explicitWinnerGroup: winnerGroup.Value, endByBaseCapture: true);
+        }
+    }
+
+    /// <summary>
+    /// Сбитие захвата базы при получении урона танком захватчика внутри круга базы.
+    /// </summary>
+    private void OnTankDamagedInBaseCapture(BattleRoom room, RoomPlayer victim, int damage)
+    {
+        if (damage <= 0 || room.BattleEnded || !SupportsBaseCapture(room.GameMode)) return;
+        if (!MapCaptureZones.TryGetValue(room.MapId, out var zone)) return;
+        float dx = victim.PosX - zone.X;
+        float dz = victim.PosZ - zone.Z;
+        if (dx * dx + dz * dz > zone.Radius * zone.Radius) return;
+
+        var toSend = new List<BaseRequest>(2);
+        lock (room.OccupyLock)
+        {
+            // Сбиваем прогресс, если команда жертвы реально продвинула шкалу захвата в свою сторону
+            // (работает как при одиночном захвате, так и во время оспаривания круга).
+            bool victimTeamAhead = (victim.Group == 0 && room.OccupyValue < OccupyNeutral)
+                                || (victim.Group == 1 && room.OccupyValue > OccupyNeutral);
+            if (!victimTeamAhead) return;
+            float frac = Math.Clamp(damage / (float)Math.Max(100, victim.MaxHp), 0.1f, 1f);
+            float resetPts = Math.Clamp(frac * 60f, 12f, 45f);
+            float before = room.OccupyValue;
+            if (victim.Group == 0 && room.OccupyValue < OccupyNeutral)
+                room.OccupyValue = MathF.Min(OccupyNeutral, room.OccupyValue + resetPts);
+            else if (victim.Group == 1 && room.OccupyValue > OccupyNeutral)
+                room.OccupyValue = MathF.Max(OccupyNeutral, room.OccupyValue - resetPts);
+
+            if (MathF.Abs(room.OccupyValue - before) > 0.5f)
+            {
+                room.OccupyLockUntilUtc = DateTime.UtcNow.AddSeconds(2);
+                room.OccupyLocked       = true;
+                room.OccupyLockedGroup  = victim.Group;
+                toSend.Add(new PK_RC_LockOccupyValue { GroupId = victim.Group, LockTime = 2 });
+                toSend.Add(new PK_RC_OccupyValue
+                {
+                    OccupyValue = (ushort)Math.Clamp((int)MathF.Round(room.OccupyValue), 0, (int)OccupyMax),
+                    LeftTime    = -1,
+                });
+            }
+        }
+        foreach (var pkt in toSend)
+            BroadcastToRoom(room, pkt);
+    }
+
     // ─────────────────────────── timer / end ───────────────────────────────────
     private void GameTimerTick(object? state)
     {
@@ -9273,6 +9507,7 @@ public class RoomServer : GameServer
         if (!room.BattleEnded)
         {
             try { CheckSmokeClouds(room); } catch { }
+            try { ProcessBaseCaptureTick(room); } catch { }
             foreach (var p in room.Players.Values)
             {
                 try { ProcessBurnTick(room, p); } catch { }
@@ -9960,6 +10195,14 @@ public class BattleRoom
     public int NextSmokeIndex;
     public int NextSpawnSlot0 = -1;
     public int NextSpawnSlot1 = -1;
+
+    // Base capture (stronghold) live state: 180 = neutral (50%), 0 = Group 0 win, 360 = Group 1 win
+    public object   OccupyLock        { get; } = new();
+    public float    OccupyValue       { get; set; } = RoomServer.OccupyNeutral;
+    public byte     OccupySide        { get; set; } = 2; // 0=Group0, 1=Group1, 2=none
+    public bool     OccupyLocked      { get; set; }
+    public byte     OccupyLockedGroup { get; set; }
+    public DateTime OccupyLockUntilUtc { get; set; } = DateTime.MinValue;
     public ConcurrentDictionary<int, (long PlayerGuid, int SmokeId)> PendingSmokes { get; } = new();
     public ConcurrentDictionary<int, ActiveSmokeCloud> ActiveSmokes { get; } = new();
 

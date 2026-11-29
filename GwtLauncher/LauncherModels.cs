@@ -117,6 +117,9 @@ public sealed class ShippedLauncherConfig
 
     [JsonPropertyName("useLocalServer")]
     public bool? UseLocalServer { get; set; }
+
+    [JsonPropertyName("discordAppId")]
+    public string? DiscordAppId { get; set; }
 }
 
 public sealed class LauncherSettings
@@ -142,6 +145,8 @@ public sealed class LauncherSettings
     public bool AutoStopServer { get; set; } = false;
     public bool MinimizeOnStart { get; set; } = false;
     public bool RotateShowcase { get; set; } = true;
+    public bool EnableDiscordRpc { get; set; } = true;
+    public string? DiscordAppId { get; set; }
 
     public static string CurrentLauncherVersion
     {
@@ -277,6 +282,9 @@ public sealed class LauncherSettings
             s.Nickname = $"Player_{s.AccountId}";
             s.Save();
         }
+
+        if (string.IsNullOrWhiteSpace(s.DiscordAppId) && !string.IsNullOrWhiteSpace(shipped?.DiscordAppId))
+            s.DiscordAppId = shipped.DiscordAppId.Trim();
 
         s.RotateShowcase = true;
         return s;

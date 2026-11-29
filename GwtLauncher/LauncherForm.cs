@@ -52,6 +52,12 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.16", "29 ноября 2026", "ОБНОВЛЕНИЕ", SpaceTheme.AccentGreen, new[]
+        {
+            "Полностью реализован захват базы: добавлены официальные координаты и радиусы зон захвата (stronghold) для всех 20 карт, перетянута полоса захвата (0..360), тики прогресса по числу танков в круге (1/2/3+ танка), блокировка при спорной зоне, сброс прогресса при получении урона, сирена захвата и досрочная победа по захвату базы.",
+            "Нормандия переведена на вариант ID 26 с видимым кругом захвата базы на мини-карте и в 3D-мире (теперь все 20 карт в ротации поддерживают захват базы).",
+            "Добавлен Discord Rich Presence (Discord IPC): в профиле Discord автоматически отображается, что вы играете в Ground War: Tank Battle (статус «В игре / 10 на 10» или «В лаунчере», ник, таймер сессии и баннер игры; поддерживается переподключение при позднем запуске Discord).",
+        }),
         new("v1.5.15", "29 ноября 2026", "КАРТЫ", SpaceTheme.AccentCyan, new[]
         {
             "Спавны по флангам как в оригинале: из клиентского level0 выгружены все официальные точки спавна A_base/B_base для всех 20 карт (map_spawns.json).",
@@ -263,6 +269,10 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private readonly SpaceButton _setVerifyBtn;
 
     private readonly System.Windows.Forms.Timer _pollTimer;
+    private DiscordRpcClient? _discordRpc;
+    private readonly long _launcherStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    private long _gameStartUnix;
+    private bool _lastDiscordGameUp;
 
     private string GameDir => _settings.GameDir;
     private string TankExePath => Path.Combine(GameDir, "Tank.exe");
@@ -785,6 +795,20 @@ public sealed class LauncherForm : Form, IBackdropProvider
 #if !PLAYER_EDITION
         SetDrawerMode(_settings.UseLocalServer);
 #endif
+        if (_settings.EnableDiscordRpc)
+        {
+            _discordRpc = new DiscordRpcClient(_settings.DiscordAppId, msg =>
+            {
+                try
+                {
+                    if (IsHandleCreated && !IsDisposed)
+                        BeginInvoke(() => AppendLog(msg));
+                }
+                catch { }
+            });
+            _discordRpc.Start();
+        }
+
         UpdatePathAndOptionsUi();
         RefreshStatus();
         RenderComposedBackdropFrame();
@@ -2432,6 +2456,35 @@ public sealed class LauncherForm : Form, IBackdropProvider
 
         _setVerifyBtn.Enabled = !_isUpdating && !_isLaunching && !gameUp;
         _setSaveBtn.Enabled = !_isUpdating && !_isLaunching;
+
+        UpdateDiscordPresence(gameUp);
+    }
+
+    private void UpdateDiscordPresence(bool gameUp)
+    {
+        if (_discordRpc == null || !_settings.EnableDiscordRpc)
+            return;
+
+        if (gameUp && !_lastDiscordGameUp)
+            _gameStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        _lastDiscordGameUp = gameUp;
+
+        string nick = string.IsNullOrWhiteSpace(_settings.Nickname) ? "Командир" : _settings.Nickname;
+        if (gameUp)
+        {
+            string mode = _settings.UseLocalServer ? "Локальный сервер" : "Онлайн";
+            _discordRpc.UpdatePresence(new DiscordPresenceState(
+                Details: "В игре • Бой 10 на 10 (20 карт)",
+                State: $"{nick} • {mode}",
+                StartUnixSeconds: _gameStartUnix > 0 ? _gameStartUnix : _launcherStartUnix));
+        }
+        else
+        {
+            _discordRpc.UpdatePresence(new DiscordPresenceState(
+                Details: "В лаунчере • Ground War: Tanks",
+                State: $"{nick} • v{LauncherSettings.CurrentLauncherVersion}",
+                StartUnixSeconds: _launcherStartUnix));
+        }
     }
 
     private void AppendLog(string line)
@@ -2445,6 +2498,8 @@ public sealed class LauncherForm : Form, IBackdropProvider
         _animTimer.Stop();
         _pollTimer.Stop();
         _updateCts?.Cancel();
+        _discordRpc?.Dispose();
+        _discordRpc = null;
 #if !PLAYER_EDITION
         if (_serverProcess != null && !_serverProcess.HasExited && _serverStartedByLauncher && _settings.AutoStopServer && !_dedicatedServerMode)
         {
