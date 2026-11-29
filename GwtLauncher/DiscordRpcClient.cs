@@ -11,9 +11,9 @@ using System.Threading;
 namespace GwtLauncher;
 
 public sealed record DiscordPresenceState(
-    string Details,
-    string State,
-    long StartUnixSeconds,
+    string? Details = null,
+    string? State = null,
+    long StartUnixSeconds = 0,
     string? LargeImageUrl = DiscordRpcClient.DefaultBannerUrl,
     string? LargeImageText = "Ground War: Tanks");
 
@@ -94,6 +94,9 @@ public sealed class DiscordRpcClient : IDisposable
         lock (_sync)
         {
             if (_disposed) return;
+            // Already cleared and nothing active/pending — avoid waking the worker every poll tick
+            if (_desiredState == null && _lastSentState == null && !_clearRequested)
+                return;
             _desiredState = null;
             _clearRequested = true;
         }
@@ -196,8 +199,8 @@ public sealed class DiscordRpcClient : IDisposable
                 activity = new
                 {
                     type = 0,
-                    details = state.Details,
-                    state = state.State,
+                    details = string.IsNullOrWhiteSpace(state.Details) ? null : state.Details,
+                    state = string.IsNullOrWhiteSpace(state.State) ? null : state.State,
                     timestamps = state.StartUnixSeconds > 0
                         ? new { start = state.StartUnixSeconds }
                         : null,

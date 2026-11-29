@@ -52,6 +52,12 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.17", "29 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "Discord Rich Presence: убраны лишние подписи («В игре • Бой 10 на 10», ник/сервер) и отключён статус для лаунчера — в Discord теперь отображается только сама игра, когда запущен Tank.exe.",
+            "Пересобраны точные коллизии (obstacles/map_*.txt) для всех 11 новых карт по реальным 3D-треугольникам MeshCollider и глобальному каталогу всех AssetBundles — боты больше не проезжают сквозь дома, руины, скалы, контейнеры, стены и маяк.",
+            "Исправлено прилегание препятствий к рельефу (в т.ч. на «Зимнем лесе» и склонах) и проверена связность A*-навигации на всех 20 картах.",
+        }),
         new("v1.5.16", "29 ноября 2026", "ОБНОВЛЕНИЕ", SpaceTheme.AccentGreen, new[]
         {
             "Полностью реализован захват базы: добавлены официальные координаты и радиусы зон захвата (stronghold) для всех 20 карт, перетянута полоса захвата (0..360), тики прогресса по числу танков в круге (1/2/3+ танка), блокировка при спорной зоне, сброс прогресса при получении урона, сирена захвата и досрочная победа по захвату базы.",
@@ -2469,21 +2475,16 @@ public sealed class LauncherForm : Form, IBackdropProvider
             _gameStartUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         _lastDiscordGameUp = gameUp;
 
-        string nick = string.IsNullOrWhiteSpace(_settings.Nickname) ? "Командир" : _settings.Nickname;
         if (gameUp)
         {
-            string mode = _settings.UseLocalServer ? "Локальный сервер" : "Онлайн";
             _discordRpc.UpdatePresence(new DiscordPresenceState(
-                Details: "В игре • Бой 10 на 10 (20 карт)",
-                State: $"{nick} • {mode}",
+                Details: null,
+                State: null,
                 StartUnixSeconds: _gameStartUnix > 0 ? _gameStartUnix : _launcherStartUnix));
         }
         else
         {
-            _discordRpc.UpdatePresence(new DiscordPresenceState(
-                Details: "В лаунчере • Ground War: Tanks",
-                State: $"{nick} • v{LauncherSettings.CurrentLauncherVersion}",
-                StartUnixSeconds: _launcherStartUnix));
+            _discordRpc.ClearPresence();
         }
     }
 
