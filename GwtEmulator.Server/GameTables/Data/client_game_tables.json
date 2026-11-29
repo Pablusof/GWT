@@ -32887,6 +32887,33 @@
       "Currency": 1,
       "Damage": 1200,
       "Penetration": 65
+    },
+    {
+      "Id": 911,
+      "Name": "t_shell_name_130mm_53-VBR-482",
+      "Type": 1,
+      "Price": 340,
+      "Currency": 1,
+      "Damage": 700,
+      "Penetration": 280
+    },
+    {
+      "Id": 912,
+      "Name": "t_shell_name_130mm_53-VBR-482P",
+      "Type": 3,
+      "Price": 1290,
+      "Currency": 1,
+      "Damage": 700,
+      "Penetration": 350
+    },
+    {
+      "Id": 913,
+      "Name": "t_shell_name_130mm_53-VOF-482V",
+      "Type": 2,
+      "Price": 340,
+      "Currency": 1,
+      "Damage": 700,
+      "Penetration": 68
     }
   ],
   "Research": [
@@ -96606,11 +96633,11 @@
     {
       "GunId": 385,
       "AmmoLoad": 56,
-      "Ammo1Id": 512,
+      "Ammo1Id": 911,
       "Ammo1Ratio": 0.7,
-      "Ammo2Id": 811,
+      "Ammo2Id": 912,
       "Ammo2Ratio": 0.15,
-      "Ammo3Id": 514,
+      "Ammo3Id": 913,
       "Ammo3Ratio": 0.15,
       "UseTurrets": [
         335

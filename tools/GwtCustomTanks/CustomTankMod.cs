@@ -19,6 +19,12 @@ namespace GwtCustomTanks
         public const int DonorTurretId   = 241;
         public const int Tet100GunId     = 385;
         public const int DonorGunId      = 276;
+        public const int Tet100Shell1Id  = 911; // 130mm AP (700 dmg)
+        public const int Tet100Shell2Id  = 912; // 130mm APCR (700 dmg)
+        public const int Tet100Shell3Id  = 913; // 130mm HE (700 dmg)
+        public const int DonorShell1Id   = 512;
+        public const int DonorShell2Id   = 811;
+        public const int DonorShell3Id   = 514;
         public const int Tet100TechId    = 211;
         public const int DonorTechId     = 132;
         public const int Tet100ResId     = 4700;
@@ -168,11 +174,11 @@ namespace GwtCustomTanks
                         g.reload_max = 12f;
                         g.weight = 4200;
                         g.ammo_load = 56;
-                        g.ammo1_id = 512;
+                        g.ammo1_id = Tet100Shell1Id;
                         g.ammo1_ratio = 0.70f;
-                        g.ammo2_id = 811;
+                        g.ammo2_id = Tet100Shell2Id;
                         g.ammo2_ratio = 0.15f;
-                        g.ammo3_id = 514;
+                        g.ammo3_id = Tet100Shell3Id;
                         g.ammo3_ratio = 0.15f;
                         g.use_turret = Tet100TurretId.ToString();
                         g.use_vehicle = Tet100VehicleId.ToString();
@@ -182,6 +188,11 @@ namespace GwtCustomTanks
                         SetFieldIfExists(g, "fire_cd", 0f);
                         dic[Tet100GunId] = g;
                     }
+                    InjectTet100Shells(mgr);
+                }
+                else if (tableName == "shell")
+                {
+                    InjectTet100Shells(mgr);
                 }
                 else if (tableName == "vehicle")
                 {
@@ -218,6 +229,7 @@ namespace GwtCustomTanks
                         SetFieldIfExists(v, "height", 4.43f);
                         dic[Tet100VehicleId] = v;
                         InjectModuleResearch(mgr);
+                        InjectTet100Shells(mgr);
                         Debug.Log("[GwtCustomTanks] Registered TET-100 (id=211) in _vehicleDic.");
                     }
                     EnsureCrewVoiceFallbacks(mgr);
@@ -282,6 +294,25 @@ namespace GwtCustomTanks
             SetFieldIfExists(mr, "type_id", Tet100VehicleId);
             SetFieldIfExists(mr, "part_id", Tet100VehicleId);
             arr[Tet100ResId] = mr;
+        }
+
+        private static void InjectTet100Shells(GameTableMgr mgr)
+        {
+            var dic = GetPrivateField<Dictionary<int, Table_Shell>>(mgr, "_shellDic");
+            if (dic == null || dic.Count == 0) return;
+            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 700);
+            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 700);
+            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 700);
+        }
+
+        private static void InjectShellClone(Dictionary<int, Table_Shell> dic, int donorId, int newId, int damageHp)
+        {
+            Table_Shell donor;
+            if (dic.ContainsKey(newId) || !dic.TryGetValue(donorId, out donor) || donor == null) return;
+            var s = CloneFields(donor);
+            s.id = newId;
+            s.damage_hp = damageHp;
+            dic[newId] = s;
         }
 
         // ── 4. Register real TET-100 PNG icon into ResourcesManager ───────────
