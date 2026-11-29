@@ -300,10 +300,10 @@ namespace GwtCustomTanks
         {
             var dic = GetPrivateField<Dictionary<int, Table_Shell>>(mgr, "_shellDic");
             if (dic == null || dic.Count == 0) return;
-            // 2-shell burst (fire_count=2): 350 damage per shell = 700 damage per cassette/burst
-            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 350);
-            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 350);
-            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 350);
+            // 2-shell burst (fire_count=2): 700 damage per shell in each cassette/burst
+            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 700);
+            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 700);
+            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 700);
         }
 
         private static void InjectShellClone(Dictionary<int, Table_Shell> dic, int donorId, int newId, int damageHp)
