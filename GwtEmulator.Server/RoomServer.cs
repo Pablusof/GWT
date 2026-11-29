@@ -3126,6 +3126,18 @@ public class RoomServer : GameServer
 
         player.Room = room;
         room.Players[login.PlayerGUID] = player;
+        try
+        {
+            var corpsRepo = new CorpsRepository(_db);
+            var cg = corpsRepo.GetPlayerCorpsGUID(login.PlayerGUID);
+            if (cg.HasValue)
+            {
+                var corps = corpsRepo.GetByGUID(cg.Value);
+                if (corps != null && !string.IsNullOrWhiteSpace(corps.CorpsTag))
+                    player.CorpsTag = corps.CorpsTag.Trim();
+            }
+        }
+        catch { }
 
         // v.fix (камуфляж по карте): теперь, когда карта боя известна (room.MapId),
         // пробуем подобрать сезонный камуфляж вместо ангарного — см. ResolveSeasonalCoatId
@@ -3537,8 +3549,12 @@ public class RoomServer : GameServer
         // «второй T-55»), т.е. клиент не рендерит второй танк с той же моделью → он невидим.
         // Поэтому подбираем ботам УНИКАЛЬНЫЕ танки (в пределах окна тира), не дублируя и танк игрока.
         var usedBotTankIds = new HashSet<int>();
+        var usedBotNames   = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var hp in humansSnapshot)
+        {
             if (hp.VehicleId > 0) usedBotTankIds.Add(hp.VehicleId);
+            if (!string.IsNullOrWhiteSpace(hp.Session?.PlayerName)) usedBotNames.Add(hp.Session.PlayerName);
+        }
 
         for (int b = 0; b < totalBots; b++)
         {
@@ -3621,10 +3637,13 @@ public class RoomServer : GameServer
             var (botSpawnX, botSpawnZ) = (_botPts != null && _botPts.Length > 0)
                 ? PickSpawnSpotNear(room, _botPts[b % _botPts.Length].X, _botPts[b % _botPts.Length].Z)
                 : PickSpawnSpot(room, botGroup);
+            var (botName, botClanTag) = BotIdentityGenerator.Generate(_random, usedBotNames);
             var botPlayer = new RoomPlayer
             {
                 PlayerGUID     = botGuid,
                 Session        = session,
+                BotName        = botName,
+                CorpsTag       = botClanTag,
                 VehicleId      = botTankEntry?.Id  ?? 81,
                 HullID         = (ushort)mHull,
                 UnderpanID     = (ushort)mUnder,
@@ -3666,18 +3685,6 @@ public class RoomServer : GameServer
             // Derive class-based combat profile + vision from this tank's real stats.
             botPlayer.Profile     = BotCombatProfiles.Build(botTankEntry, _gameTables);
             botPlayer.Front       = BotCombatProfiles.AssignFront(botPlayer.Profile.Class, teamIdx);
-            // Если бот заспавнился на удалённом фланге (Лион, Вьё-Лион и т.д.), закрепляем его за своим флангом,
-            // чтобы не перебегал через всю карту на старте.
-            if (!isDefenseRoom)
-            {
-                var mCfg = GetMapConfig(room.MapId);
-                var ownZ = botGroup == 0 ? mCfg.Team0 : mCfg.Team1;
-                var eneZ = botGroup == 0 ? mCfg.Team1 : mCfg.Team0;
-                var (_, _, rx, rz, _) = ComputeBattleAxes(ownZ, eneZ);
-                float lateral = (botSpawnX - ownZ.XCenter) * rx + (botSpawnZ - ownZ.ZCenter) * rz;
-                if (lateral < -80f) botPlayer.Front = BotFront.Left;
-                else if (lateral > 80f) botPlayer.Front = BotFront.Right;
-            }
             botPlayer.Skill       = BotSkill.Roll(_random);
             botPlayer.DetectRange = Math.Min(MaxRenderRange, botPlayer.Profile.DetectRange * BotSkill.ViewMult(botPlayer.Skill));
             try
@@ -3696,6 +3703,15 @@ public class RoomServer : GameServer
                 Console.WriteLine($"[RS] BotY check map={room.MapId}: first bot spawns at Y={botPlayer.PosY:F1} " +
                                   $"(X={botSpawnX:F0} Z={botSpawnZ:F0}) = terrain+1.5. If bots FLY in-game while this " +
                                   $"stays low, the CLIENT (a patched Assembly-CSharp.dll) is adding the height, not the server.");
+        }
+        // Distribute every non-Defense team cleanly across ALL 3 flanks (Left / Center / Right)
+        // based on spawn lateral positions and tank class, preventing 2-flank collapse on both
+        // flank-spawn maps (2-cluster / 3-cluster) and standard single-base maps.
+        if (!isDefenseRoom)
+        {
+            var mCfg = GetMapConfig(room.MapId);
+            AssignBalancedTeamFronts(room.Players.Values.Where(p => p.IsBot && p.Group == 0).ToList(), mCfg, 0);
+            AssignBalancedTeamFronts(room.Players.Values.Where(p => p.IsBot && p.Group == 1).ToList(), mCfg, 1);
         }
         Console.WriteLine($"[RS] Added {totalBots} bots to room {room.RoomGUID}");
         Console.WriteLine($"[RS] v48 задача 5: случайную башню/орудие получили {botsRandomized} из {totalBots} ботов");
@@ -4063,8 +4079,8 @@ public class RoomServer : GameServer
         return new PK_PlayerInfo
         {
             Group = p.Group, TeamGuid = 0,
-            PlayerName     = name ?? (p.IsBot ? $"Bot_{-p.PlayerGUID}" : (!string.IsNullOrWhiteSpace(p.Session?.PlayerName) ? p.Session.PlayerName : "Player")),
-            PlayerGUID     = p.PlayerGUID, RoomerId = 0, TroopsTag = "",
+            PlayerName     = name ?? p.DisplayName,
+            PlayerGUID     = p.PlayerGUID, RoomerId = 0, TroopsTag = p.CorpsTag ?? string.Empty,
             TankCoatId     = (ushort)p.TankCoatId,
             PosX = p.PosX, PosY = p.PosY, PosZ = p.PosZ,
             RotX = p.IsBot ? p.RenderPitch : p.RotX,
@@ -4729,9 +4745,14 @@ public class RoomServer : GameServer
         {
             (sx, sz) = PickSpawnSpot(room, group);   // v13: не вплотную к союзникам
         }
+        var existingNames = new HashSet<string>(
+            room.Players.Values.Select(p => p.DisplayName).Where(n => !string.IsNullOrWhiteSpace(n)),
+            StringComparer.OrdinalIgnoreCase);
+        var (waveBotName, waveBotClan) = BotIdentityGenerator.Generate(_random, existingNames);
         var bot = new RoomPlayer
         {
             PlayerGUID = guid, Session = session,
+            BotName = waveBotName, CorpsTag = waveBotClan,
             VehicleId = entry?.Id ?? 81,
             HullID = (ushort)(entry?.HullId ?? 102), UnderpanID = (ushort)(entry?.UnderpanId ?? 160),
             TurretID = (ushort)(entry?.TurretId ?? 134), MainGunID = (ushort)(entry?.MainGunId ?? 185),
@@ -4780,7 +4801,7 @@ public class RoomServer : GameServer
         {
             BroadcastToRoom(room, new PK_RC_PVE_CreateMonster
             {
-                Group = group, PlayerGUID = guid, PlayerName = $"Bot_{-guid}",
+                Group = group, PlayerGUID = guid, PlayerName = bot.DisplayName,
                 PosX = bot.PosX, PosY = bot.PosY, PosZ = bot.PosZ,
                 RotX = 0f, RotY = bot.LastYaw, RotZ = 0f,
                 MaxHp = bot.MaxHp, CurHp = bot.CurHp,
@@ -4819,6 +4840,7 @@ public class RoomServer : GameServer
         var bot = new RoomPlayer
         {
             PlayerGUID = guid, Session = dead.Session,
+            BotName = dead.BotName, CorpsTag = dead.CorpsTag,
             VehicleId = dead.VehicleId,
             TankID = dead.TankID, HullID = dead.HullID, UnderpanID = dead.UnderpanID,
             TurretID = dead.TurretID, MainGunID = dead.MainGunID, EngineID = dead.EngineID,
@@ -5756,15 +5778,30 @@ public class RoomServer : GameServer
         float fallbackX = Math.Clamp(ownZone.XCenter + fwdX * span * midProg + rightX * midSide, exMinX, exMaxX);
         float fallbackZ = Math.Clamp(ownZone.ZCenter + fwdZ * span * midProg + rightZ * midSide, exMinZ, exMaxZ);
 
-        for (int attempt = 0; attempt < 28; attempt++)
+        float laneMinFrac = bot.Front switch
         {
-            float frac = minFrac + (float)_random.NextDouble() * (maxFrac - minFrac);
+            BotFront.Left  => 0.06f,
+            BotFront.Right => 0.68f,
+            _              => 0.35f,
+        };
+        float laneMaxFrac = bot.Front switch
+        {
+            BotFront.Left  => 0.32f,
+            BotFront.Right => 0.94f,
+            _              => 0.65f,
+        };
+
+        for (int attempt = 0; attempt < 36; attempt++)
+        {
+            float pLo = attempt < 24 ? minFrac : MathF.Max(0.16f, minFrac - 0.14f);
+            float pHi = attempt < 24 ? maxFrac : MathF.Min(0.86f, maxFrac + 0.14f);
+            float frac = pLo + (float)_random.NextDouble() * (pHi - pLo);
             var (latLo, latHi) = ComputeLateralBoundsAtProgress(
                 ownZone.XCenter, ownZone.ZCenter, fwdX, fwdZ, rightX, rightZ, span, frac,
                 exMinX, exMaxX, exMinZ, exMaxZ);
             float latW = MathF.Max(20f, latHi - latLo);
-            float jitterFrac = ((float)_random.NextDouble() * 2f - 1f) * (attempt < 18 ? 0.08f : 0.16f);
-            float targetLatFrac = Math.Clamp(laneFrac + jitterFrac, 0.06f, 0.94f);
+            float jitterFrac = ((float)_random.NextDouble() * 2f - 1f) * (attempt < 18 ? 0.08f : 0.14f);
+            float targetLatFrac = Math.Clamp(laneFrac + jitterFrac, laneMinFrac, laneMaxFrac);
             float side = latLo + latW * targetLatFrac;
             float cx = Math.Clamp(ownZone.XCenter + fwdX * span * frac + rightX * side, exMinX, exMaxX);
             float cz = Math.Clamp(ownZone.ZCenter + fwdZ * span * frac + rightZ * side, exMinZ, exMaxZ);
@@ -5774,6 +5811,95 @@ public class RoomServer : GameServer
         }
 
         return (fallbackX, fallbackZ);
+    }
+
+    /// <summary>
+    /// Guarantees balanced 3-flank distribution (Left / Center / Right) for a team's bots on
+    /// both flank-spawn maps (2-cluster or 3-cluster) and compact single-base maps, while
+    /// keeping bots close to their natural spawn side so they never cross the entire map.
+    /// </summary>
+    public void AssignBalancedTeamFronts(List<RoomPlayer> teamBots, byte mapId, byte teamGroup)
+        => AssignBalancedTeamFronts(teamBots, GetMapConfig(mapId), teamGroup);
+
+    private static void AssignBalancedTeamFronts(List<RoomPlayer> teamBots, MapConfig mapCfg, byte teamGroup)
+    {
+        int n = teamBots.Count;
+        if (n == 0) return;
+
+        var ownZ = teamGroup == 0 ? mapCfg.Team0 : mapCfg.Team1;
+        var eneZ = teamGroup == 0 ? mapCfg.Team1 : mapCfg.Team0;
+        var (_, _, rx, rz, _) = ComputeBattleAxes(ownZ, eneZ);
+
+        float LateralOf(RoomPlayer p) => (p.PosX - ownZ.XCenter) * rx + (p.PosZ - ownZ.ZCenter) * rz;
+
+        var withLat = teamBots.Select(b => (Bot: b, Lat: LateralOf(b))).ToList();
+        float minLat = withLat.Min(x => x.Lat);
+        float maxLat = withLat.Max(x => x.Lat);
+        float latSpan = maxLat - minLat;
+
+        int baseCount = n / 3;
+        int rem = n % 3;
+        int nLeft   = baseCount + (rem == 2 ? 1 : 0);
+        int nCenter = baseCount + (rem == 1 ? 1 : 0);
+        int nRight  = baseCount + (rem == 2 ? 1 : 0);
+
+        if (n < 3)
+        {
+            withLat.Sort((a, b) => a.Lat.CompareTo(b.Lat));
+            if (n == 1) withLat[0].Bot.Front = BotFront.Center;
+            else
+            {
+                withLat[0].Bot.Front = BotFront.Left;
+                withLat[1].Bot.Front = BotFront.Right;
+            }
+            return;
+        }
+
+        if (latSpan > 100f)
+        {
+            // Wide / multi-flank spawn map (2-cluster or 3-cluster): partition by lateral spawn order.
+            // Leftmost third -> Left, middle third -> Center, rightmost third -> Right.
+            withLat.Sort((a, b) => a.Lat.CompareTo(b.Lat));
+            for (int i = 0; i < n; i++)
+            {
+                if (i < nLeft)
+                    withLat[i].Bot.Front = BotFront.Left;
+                else if (i < nLeft + nCenter)
+                    withLat[i].Bot.Front = BotFront.Center;
+                else
+                    withLat[i].Bot.Front = BotFront.Right;
+            }
+        }
+        else
+        {
+            // Compact single-base spawn: pick Center bots preferring Heavy -> TD -> Med/Light
+            // (closest to spawn center on ties), then split remaining bots cleanly into Left/Right.
+            static int CenterClassPriority(TankClass cls) => cls switch
+            {
+                TankClass.Heavy  => 0,
+                TankClass.TD     => 1,
+                TankClass.Medium => 2,
+                _                => 3,
+            };
+
+            var centerOrder = withLat
+                .OrderBy(x => CenterClassPriority(x.Bot.Profile.Class))
+                .ThenBy(x => MathF.Abs(x.Lat))
+                .ToList();
+
+            var centerSet = new HashSet<RoomPlayer>();
+            for (int i = 0; i < nCenter; i++)
+            {
+                centerOrder[i].Bot.Front = BotFront.Center;
+                centerSet.Add(centerOrder[i].Bot);
+            }
+
+            var flankBots = withLat.Where(x => !centerSet.Contains(x.Bot))
+                                   .OrderBy(x => x.Lat)
+                                   .ToList();
+            for (int i = 0; i < flankBots.Count; i++)
+                flankBots[i].Bot.Front = i < nLeft ? BotFront.Left : BotFront.Right;
+        }
     }
 
     private static (float fwdX, float fwdZ, float rightX, float rightZ, float span) ComputeBattleAxes(
@@ -9797,8 +9923,8 @@ public class RoomServer : GameServer
                 pkg.TeamRows.Add(new TeamResultRow
                 {
                     Guid       = q.PlayerGUID,
-                    PlayerName = q.IsBot ? $"Bot_{-q.PlayerGUID}" : (q.Session?.PlayerName ?? "Player"),
-                    CorpsName  = "",
+                    PlayerName = q.DisplayName,
+                    CorpsName  = q.CorpsTag ?? string.Empty,
                     Side       = (byte)(q.Group == p.Group ? 0 : 1),
                     TankId     = q.VehicleId,
                     Hurt       = q.TotalDamage,
@@ -9818,7 +9944,7 @@ public class RoomServer : GameServer
                 if (!room.Players.TryGetValue(vg, out var victim)) continue;
                 bool wasSpotted;
                 lock (p.SpotLock) wasSpotted = p.SpottedEnemies.Contains(vg);
-                pkg.Victims.Add((victim.IsBot ? $"Bot_{-victim.PlayerGUID}" : (victim.Session?.PlayerName ?? "Player"),
+                pkg.Victims.Add((victim.DisplayName,
                                  victim.VehicleId, 1, 0,
                                  (byte)(victim.IsDead ? 1 : 0), Math.Min(65535, p.TotalDamage / Math.Max(1, p.DamagedEnemyGuids.Count)),
                                  (byte)(wasSpotted ? 1 : 0), 0, 0, 0));
@@ -10543,6 +10669,12 @@ public class RoomPlayer
     public float            LastHitFromX        { get; set; }
     public float            LastHitFromZ        { get; set; }
     public DateTime         LastHitTime         { get; set; }
+    // ── Bot & player identity (random RU/EN nicknames + optional clan tag) ─────
+    public string           BotName             { get; set; } = string.Empty;
+    public string           CorpsTag            { get; set; } = string.Empty;
+    public string           DisplayName => IsBot
+        ? (!string.IsNullOrEmpty(BotName) ? BotName : $"Bot_{-PlayerGUID}")
+        : (!string.IsNullOrWhiteSpace(Session?.PlayerName) ? Session.PlayerName : "Player");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
