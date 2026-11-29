@@ -39,6 +39,9 @@
     <Content Include="GameTables\Data\crew_skills.json" Condition="Exists('GameTables\Data\crew_skills.json')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
+    <Content Include="GameTables\Data\map_spawns.json" Condition="Exists('GameTables\Data\map_spawns.json')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
     <Content Include="obstacles\**\*.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>

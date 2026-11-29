@@ -412,7 +412,7 @@ public class RoomServer : GameServer
         // Bounds tightened to the real terrain size (600) so bots can't wander into
         // the void past the map edge.
         [10] = new(10, "Город в пустыне",
-            XMin: 150, XMax: 485, ZMin: 120, ZMax: 775,
+            XMin: 150, XMax: 620, ZMin: 100, ZMax: 800,
             Team0: new(XCenter: 438f, XHalfSpread: 8f, ZCenter: 154f, ZHalfSpread: 8f, Y: 35f),
             Team1: new(XCenter: 442f, XHalfSpread: 8f, ZCenter: 745f, ZHalfSpread: 8f, Y: 35f),
             Obstacles: Array.Empty<ObstacleBox>()),
@@ -495,7 +495,7 @@ public class RoomServer : GameServer
         // Старая берлинская коллизия сохранена в map_11_BERLIN_backup.txt — перевесь
         // её на настоящий сетевой id Берлина (см. MAPPING.md), когда определишь пробой.
         [11] = new(11, "Горящие пески",
-            XMin: 150, XMax: 485, ZMin: 120, ZMax: 775,
+            XMin: 150, XMax: 620, ZMin: 100, ZMax: 800,
             Team0: new(XCenter: 438f, XHalfSpread: 8f, ZCenter: 154f, ZHalfSpread: 8f, Y: 35f),
             Team1: new(XCenter: 442f, XHalfSpread: 8f, ZCenter: 745f, ZHalfSpread: 8f, Y: 35f),
             Obstacles: Array.Empty<ObstacleBox>()),
@@ -516,20 +516,16 @@ public class RoomServer : GameServer
         // map 74 = Лион (Lion). Реальный runtime-ID = 74 (клиент шлёт 74; раньше стоял 70 →
         // спавн Y=68. Коллизия зданий — из obstacles/map_74.txt (mesh-footprint, т.к.
         // у зданий нет коллайдеров). Спавны/границы — ОЦЕНКА, уточнить [RS] PlayerPos map=74.
-        [74] = new(74, "Лион",
-            XMin: 128, XMax: 772, ZMin: 300, ZMax: 700,
-            // Границы расширены по Z: в узкой полосе Z[418,562] дома глушили проезд полностью,
-            // и мне приходилось «прорезать» коллизию (из-за чего боты ехали и стреляли СКВОЗЬ дома).
-            // Теперь дома целые, а объезд есть за счёт более широкой зоны.
-            // Driven-калибровка ([RS] PlayerPos map=74): X-сплит, узкая полоса Z~450.
-            // Team0 запад (137,454), Team1 восток (766,447), Y=66.
+        [74] = new(74, "Вьё-Лион",
+            XMin: 100, XMax: 800, ZMin: 100, ZMax: 800,
+            // Полная игровая зона 900x900 off=100 (X[100..800], Z[100..800]) покрывает все 3 фланга спавна (Z≈206, 440, 700).
             Team0: new(XCenter: 137f, XHalfSpread: 8f, ZCenter: 454f, ZHalfSpread: 8f, Y: 66f),
             Team1: new(XCenter: 766f, XHalfSpread: 8f, ZCenter: 447f, ZHalfSpread: 8f, Y: 66f),
             Obstacles: Array.Empty<ObstacleBox>()),
 
         // map 78 = Склад (Factory). Террейн ~25. 272 бокса (стены/ангары/сараи/скалы).
         [78] = new(78, "Склад",
-            XMin: 113, XMax: 904, ZMin: 220, ZMax: 800,
+            XMin: 100, XMax: 900, ZMin: 150, ZMax: 875,
             // Group 0 = A_base (south ~604,206), Group 1 = B_base (north ~568,818)
             Team0: new(XCenter: 578f, XHalfSpread: 8f, ZCenter: 233f, ZHalfSpread: 8f, Y: 28f),
             Team1: new(XCenter: 551f, XHalfSpread: 8f, ZCenter: 784f, ZHalfSpread: 8f, Y: 28f),
@@ -749,6 +745,74 @@ public class RoomServer : GameServer
         return true;
     }
 
+    public readonly record struct OfficialSpawnSlot(ushort CoordId, float X, float Y, float Z, float RotY);
+
+    private static readonly Lazy<Dictionary<byte, (OfficialSpawnSlot[] Team0, OfficialSpawnSlot[] Team1)>> OfficialMapSpawns =
+        new(LoadOfficialMapSpawns);
+
+    private static Dictionary<byte, (OfficialSpawnSlot[] Team0, OfficialSpawnSlot[] Team1)> LoadOfficialMapSpawns()
+    {
+        var result = new Dictionary<byte, (OfficialSpawnSlot[], OfficialSpawnSlot[])>();
+        try
+        {
+            string? path = null;
+            string[] candidates =
+            {
+                Path.Combine(AppContext.BaseDirectory, "GameTables", "Data", "map_spawns.json"),
+                Path.Combine(Directory.GetCurrentDirectory(), "GameTables", "Data", "map_spawns.json"),
+                Path.Combine(Directory.GetCurrentDirectory(), "GwtEmulator.Server", "GameTables", "Data", "map_spawns.json"),
+            };
+            foreach (var c in candidates)
+            {
+                if (File.Exists(c)) { path = c; break; }
+            }
+            if (path == null)
+            {
+                var dir = new DirectoryInfo(AppContext.BaseDirectory);
+                for (int i = 0; i < 6 && dir != null; i++, dir = dir.Parent)
+                {
+                    string p1 = Path.Combine(dir.FullName, "GameTables", "Data", "map_spawns.json");
+                    if (File.Exists(p1)) { path = p1; break; }
+                    string p2 = Path.Combine(dir.FullName, "GwtEmulator.Server", "GameTables", "Data", "map_spawns.json");
+                    if (File.Exists(p2)) { path = p2; break; }
+                }
+            }
+            if (path == null) return result;
+
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!byte.TryParse(prop.Name, out byte mapId)) continue;
+                static OfficialSpawnSlot[] ParseArr(System.Text.Json.JsonElement parent, string key)
+                {
+                    if (!parent.TryGetProperty(key, out var arr) || arr.ValueKind != System.Text.Json.JsonValueKind.Array)
+                        return Array.Empty<OfficialSpawnSlot>();
+                    var list = new List<OfficialSpawnSlot>();
+                    foreach (var el in arr.EnumerateArray())
+                    {
+                        ushort cid = (ushort)el.GetProperty("id").GetInt32();
+                        float x  = el.GetProperty("x").GetSingle();
+                        float y  = el.GetProperty("y").GetSingle();
+                        float z  = el.GetProperty("z").GetSingle();
+                        float ry = el.GetProperty("ry").GetSingle();
+                        list.Add(new OfficialSpawnSlot(cid, x, y, z, ry));
+                    }
+                    return list.ToArray();
+                }
+                var a = ParseArr(prop.Value, "a");
+                var b = ParseArr(prop.Value, "b");
+                if (a.Length > 0 && b.Length > 0)
+                    result[mapId] = (a, b);
+            }
+            Console.WriteLine($"[RS] Loaded official multi-flank spawn slots for {result.Count} maps from {path}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RS] Failed to load map_spawns.json: {ex.Message}");
+        }
+        return result;
+    }
+
     private (float x, float z) PickSpawnSpot(BattleRoom room, byte group)
     {
         var cfg  = GetMapConfig(room.MapId);
@@ -775,6 +839,65 @@ public class RoomServer : GameServer
             var fallback = cfg.BotSpawns[((start % n) + n) % n];
             return PickSpawnSpotNear(room, fallback.X, fallback.Z);
         }
+
+        // Официальные слоты спавна из Table_Battlemap + Table_Coordinates (включая спавны по флангам,
+        // как на Лионе, Вьё-Лионе, Тель-Эль-Аккакире, Нормандии и Маяке).
+        // Слоты перемежаются по кластерам флангов (round-robin), поэтому 10 танков команды
+        // автоматически равномерно распределяются по всем флангам карты!
+        if (OfficialMapSpawns.Value.TryGetValue(room.MapId, out var official))
+        {
+            var slots = group == 0 ? official.Team0 : official.Team1;
+            if (slots.Length > 0)
+            {
+                // Первые primaryCount (<=10) перемежающихся слотов гарантированно равномерно
+                // покрывают ВСЕ фланги карты (например, 3-4-3 на Вьё-Лионе, 2-2-2-2-2 на Лионе).
+                // Начинаем со случайного индекса внутри этого блока, чтобы игрок попадал на разные фланги,
+                // а команда целиком всегда равномерно закрывала каждый фланг.
+                int primaryCount = Math.Min(slots.Length, PvpTeamSize);
+                int slotIdx;
+                if (group == 0)
+                {
+                    if (room.NextSpawnSlot0 < 0)
+                        System.Threading.Interlocked.CompareExchange(ref room.NextSpawnSlot0, _random.Next(primaryCount), -1);
+                    slotIdx = System.Threading.Interlocked.Increment(ref room.NextSpawnSlot0);
+                }
+                else
+                {
+                    if (room.NextSpawnSlot1 < 0)
+                        System.Threading.Interlocked.CompareExchange(ref room.NextSpawnSlot1, _random.Next(primaryCount), -1);
+                    slotIdx = System.Threading.Interlocked.Increment(ref room.NextSpawnSlot1);
+                }
+
+                var spawnObs = (room.FileObstacles != null && room.FileObstacles.Length > 0)
+                    ? room.FileObstacles : cfg.Obstacles;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    int startI = pass == 0 ? 0 : primaryCount;
+                    int countI = pass == 0 ? primaryCount : (slots.Length - primaryCount);
+                    for (int attempt = 0; attempt < countI; attempt++)
+                    {
+                        int idx = startI + (((slotIdx + attempt) % countI + countI) % countI);
+                        var s = slots[idx];
+                        bool occupied = false;
+                        foreach (var q in room.Players.Values)
+                        {
+                            if (!q.IsDead && Distance2D(q.PosX, q.PosZ, s.X, s.Z) < 8.0f)
+                            {
+                                occupied = true;
+                                break;
+                            }
+                        }
+                        if (occupied) continue;
+                        if (spawnObs.Length > 0 && InsideObstacle(s.X, s.Z, spawnObs, BotHullRadius + 0.8f, SampleHeight(room, s.X, s.Z)))
+                            continue;
+                        return (s.X, s.Z);
+                    }
+                }
+                var fb = slots[((slotIdx % primaryCount) + primaryCount) % primaryCount];
+                return PickSpawnSpotNear(room, fb.X, fb.Z);
+            }
+        }
+
         var zone = group == 0 ? cfg.Team0 : cfg.Team1;
         return PickSpawnSpotNear(room, zone.XCenter, zone.ZCenter);
     }
@@ -2997,7 +3120,9 @@ public class RoomServer : GameServer
         // Now that we have the room's mapId, fix the spawn position to match this map
         // v13 (баг 6): точка спавна с гарантированным зазором 8 м от союзников.
         (player.PosX, player.PosZ) = PickSpawnSpot(room, group);
-        player.PosY = GetSpawnY(group, room.MapId);
+        player.PosY = TerrainHeightmaps.ByMap.ContainsKey(room.MapId)
+            ? SampleHeight(room, player.PosX, player.PosZ) + 1.5f
+            : GetSpawnY(group, room.MapId);
         player.RotY = GetDefenderSpawnYaw(room, group, player.PosX);
 
         var attrs = _gameTables.BuildTankAttributes(
@@ -3314,7 +3439,9 @@ public class RoomServer : GameServer
                     ph.Group = grp;
                     if (grp == 0) count0++; else count1++;
                     (ph.PosX, ph.PosZ) = PickSpawnSpot(room, ph.Group);
-                    ph.PosY = GetSpawnY(ph.Group, room.MapId);
+                    ph.PosY = TerrainHeightmaps.ByMap.ContainsKey(room.MapId)
+                        ? SampleHeight(room, ph.PosX, ph.PosZ) + 1.5f
+                        : GetSpawnY(ph.Group, room.MapId);
                     ph.RotY = GetSpawnYaw(room.MapId, ph.Group);
                 }
             }
@@ -3503,6 +3630,18 @@ public class RoomServer : GameServer
             // Derive class-based combat profile + vision from this tank's real stats.
             botPlayer.Profile     = BotCombatProfiles.Build(botTankEntry, _gameTables);
             botPlayer.Front       = BotCombatProfiles.AssignFront(botPlayer.Profile.Class, teamIdx);
+            // Если бот заспавнился на удалённом фланге (Лион, Вьё-Лион и т.д.), закрепляем его за своим флангом,
+            // чтобы не перебегал через всю карту на старте.
+            if (!isDefenseRoom)
+            {
+                var mCfg = GetMapConfig(room.MapId);
+                var ownZ = botGroup == 0 ? mCfg.Team0 : mCfg.Team1;
+                var eneZ = botGroup == 0 ? mCfg.Team1 : mCfg.Team0;
+                var (_, _, rx, rz, _) = ComputeBattleAxes(ownZ, eneZ);
+                float lateral = (botSpawnX - ownZ.XCenter) * rx + (botSpawnZ - ownZ.ZCenter) * rz;
+                if (lateral < -80f) botPlayer.Front = BotFront.Left;
+                else if (lateral > 80f) botPlayer.Front = BotFront.Right;
+            }
             botPlayer.Skill       = BotSkill.Roll(_random);
             botPlayer.DetectRange = botPlayer.Profile.DetectRange * BotSkill.ViewMult(botPlayer.Skill);
             try
@@ -9819,6 +9958,8 @@ public class BattleRoom
 
     // Active smoke clouds & pending smoke casts (keyed by SmokeIndex allocated in HandleUseConsumable)
     public int NextSmokeIndex;
+    public int NextSpawnSlot0 = -1;
+    public int NextSpawnSlot1 = -1;
     public ConcurrentDictionary<int, (long PlayerGuid, int SmokeId)> PendingSmokes { get; } = new();
     public ConcurrentDictionary<int, ActiveSmokeCloud> ActiveSmokes { get; } = new();
 
