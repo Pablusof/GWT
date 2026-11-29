@@ -52,6 +52,12 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.14", "29 ноября 2026", "ГЕЙМПЛЕЙ", SpaceTheme.AccentCyan, new[]
+        {
+            "Увеличен формат обычных боёв до 10 на 10 (вместо 7 на 7): до 20 танков в комнате, 9 союзных и 10 вражеских ботов в соло-бою (лимит мультиплеера и матчмейкинга расширен до 20 игроков).",
+            "Расширена сетка спавна (до 81 слота с интервалом >=10 м) и увеличено число попыток подбора уникальных моделей танков ботов (до 24), чтобы 10 танков на базу всегда разъезжались чисто.",
+            "Добавлены официальные SpawnCoordId для всех 11 новых карт в RoomServer.",
+        }),
         new("v1.5.13", "29 ноября 2026", "КАРТЫ", SpaceTheme.AccentCyan, new[]
         {
             "Расширена ротация боевых карт с 9 до всех 20 доступных карт игры (убран дубликат «Города в пустыне» ID 11).",

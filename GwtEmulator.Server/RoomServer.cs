@@ -694,11 +694,14 @@ public class RoomServer : GameServer
     // Пробуем сетку смещений вокруг центра зоны (спираль 0, ±9, ±18, ±27 по X и Z),
     // берём первую точку дальше 8 м от каждого живого одногруппника; если все заняты —
     // широкий случайный разброс. Убирает спавн «вплотную» из отчёта.
+    public const int PvpTeamSize     = 10; // 10 на 10 в обычных режимах (Стандарт, Возрождение, Генералы)
+    public const int DefenseTeamSize = 6;  // 6 защитников в режиме Обороны
+
     private static readonly (float dx, float dz)[] SpawnSpiralOffsets = BuildSpawnSpiralOffsets();
 
     private static (float dx, float dz)[] BuildSpawnSpiralOffsets()
     {
-        float[] offs = { 0f, 9f, -9f, 18f, -18f, 27f, -27f };
+        float[] offs = { 0f, 9f, -9f, 18f, -18f, 27f, -27f, 36f, -36f };
         var list = new List<(float dx, float dz)>(offs.Length * offs.Length);
         foreach (var dz in offs)
             foreach (var dx in offs)
@@ -859,9 +862,20 @@ public class RoomServer : GameServer
         9  => group == 0 ? (ushort)189  : (ushort)174,
         10 => group == 0 ? (ushort)756  : (ushort)786,
         11 => group == 0 ? (ushort)756  : (ushort)786,
+        12 => group == 0 ? (ushort)449  : (ushort)479,
         29 => group == 0 ? (ushort)583  : (ushort)613,
         30 => (ushort)646,
+        31 => group == 0 ? (ushort)659  : (ushort)690,
+        35 => group == 0 ? (ushort)819  : (ushort)849,
+        39 => group == 0 ? (ushort)883  : (ushort)913,
         43 => group == 0 ? (ushort)946  : (ushort)976,
+        47 => group == 0 ? (ushort)1072 : (ushort)1102,
+        51 => group == 0 ? (ushort)1135 : (ushort)1165,
+        55 => group == 0 ? (ushort)1351 : (ushort)1381,
+        59 => group == 0 ? (ushort)1228 : (ushort)1258,
+        63 => group == 0 ? (ushort)1288 : (ushort)1318,
+        68 => group == 0 ? (ushort)1670 : (ushort)1700,
+        70 => group == 0 ? (ushort)1415 : (ushort)1445,
         74 => group == 0 ? (ushort)1481 : (ushort)1511,
         78 => group == 0 ? (ushort)1607 : (ushort)1637,
         _  => (ushort)(group + 1),
@@ -3202,8 +3216,8 @@ public class RoomServer : GameServer
         player.RotY = GetDefenderSpawnYaw(room, player.Group, player.PosX);
         lock (room.StartLock) { room.PendingHumans.Remove(player); }
 
-        // Keep team sizes capped (Defense = 6 defenders on Group 0, PvP = 7 per team) by replacing a bot.
-        int teamCap = mode == BattleGameMode.Defense ? 6 : 7;
+        // Keep team sizes capped (Defense = 6 defenders on Group 0, PvP = 10 per team) by replacing a bot.
+        int teamCap = mode == BattleGameMode.Defense ? DefenseTeamSize : PvpTeamSize;
         while (room.Players.Values.Count(p => p.Group == player.Group) > teamCap)
         {
             var allyBot = room.Players.Values.FirstOrDefault(p => p.IsBot && p.Group == player.Group);
@@ -3309,8 +3323,8 @@ public class RoomServer : GameServer
         // ── spawn bots BEFORE sending TankBattleData to humans ──────────────
         int humansOn0 = room.Players.Values.Count(p => !p.IsBot && p.Group == 0);
         int humansOn1 = room.Players.Values.Count(p => !p.IsBot && p.Group == 1);
-        int botsOnGroup0 = isDefenseRoom ? Math.Max(0, 6 - humansOn0) : Math.Max(0, 7 - humansOn0);
-        int botsOnGroup1 = isDefenseRoom ? 0 : Math.Max(0, 7 - humansOn1);
+        int botsOnGroup0 = isDefenseRoom ? Math.Max(0, DefenseTeamSize - humansOn0) : Math.Max(0, PvpTeamSize - humansOn0);
+        int botsOnGroup1 = isDefenseRoom ? 0 : Math.Max(0, PvpTeamSize - humansOn1);
         int botsOnPlayerTeam = botsOnGroup0;
         int botsOnOtherTeam  = botsOnGroup1;
         int totalBots        = botsOnPlayerTeam + botsOnOtherTeam;
@@ -3373,9 +3387,9 @@ public class RoomServer : GameServer
             int  teamSize     = isPlayerTeam ? botsOnPlayerTeam : botsOnOtherTeam;
 
             // v48.5: и союзники, и враги берутся из ОДНОГО окна уровней боя (разброс ≤ 2).
-            // v68: пытаемся дать уникальный танк (до 12 попыток), иначе — что есть.
+            // v68: пытаемся дать уникальный танк (до 24 попыток под 10v10), иначе — что есть.
             TankEntry botTankEntry = null;
-            for (int attempt = 0; attempt < 12; attempt++)
+            for (int attempt = 0; attempt < 24; attempt++)
             {
                 var pick = PickTankInTierRange(tierLo, tierHi);
                 if (pick == null) break;

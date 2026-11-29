@@ -2045,7 +2045,7 @@ public class HallServer : GameServer
     private const int MatchSearchWaitSec = 20;
     private const int CoopFoundDelayMs = 1500;
     private const int DefenseTeamCap = 6;
-    private const int PvpRoomCap = 14;
+    private const int PvpRoomCap = 20;
 
     // v13 (баг 9): тир выбранного танка для честных цифр экрана подбора.
     private int GetQueueTier(long tankGuid)

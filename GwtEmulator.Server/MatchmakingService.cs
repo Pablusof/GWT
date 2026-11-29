@@ -79,7 +79,7 @@ public class MatchmakingService
             {
                 if (tierGroup.Count() >= 2)
                 {
-                    matched.AddRange(tierGroup.Take(Math.Min(tierGroup.Count(), 8)));
+                    matched.AddRange(tierGroup.Take(Math.Min(tierGroup.Count(), 20)));
                 }
             }
 
@@ -88,7 +88,7 @@ public class MatchmakingService
                 var allSorted = players.OrderBy(e => e.Tier).ToList();
                 for (int i = 0; i < allSorted.Count; i++)
                 {
-                    if (matched.Count >= 8) break;
+                    if (matched.Count >= 20) break;
                     if (matched.Count == 0 || Math.Abs(matched[0].Tier - allSorted[i].Tier) <= 2)
                     {
                         matched.Add(allSorted[i]);
