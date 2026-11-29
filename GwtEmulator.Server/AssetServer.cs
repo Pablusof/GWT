@@ -1,31 +1,36 @@
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace GwtEmulator.Server;
 
 // Serves the real game's AssetBundles folder over HTTP at /AssetBundles/...,
-// matching exactly the path the client requests (PathManager.AssetbundleBaseURL
-// => "http://" + AssetIP + "/AssetBundles/" + <relative path>.tk in the original
-// client). The original CDN this used to point at (images.tanks.mail.ru) is no
-// longer reachable, which is why tank models rendered with no skin texture
-// (solid black) even though the model geometry itself loaded fine from a local
-// Unity cache. Pointing ClientConfig.tk's AssetIP at this server instead (see
-// setup.ps1) lets the client load those same files straight from disk.
+// plus /client-patch/manifest.json & /client-patch/files/... so remote friends
+// automatically receive the exact same client mod files (GwtCustomTanks.dll,
+// patched Assembly-CSharp.dll, custom meshes/icons) as the host.
 public class AssetServer
 {
     private readonly int _port;
     private readonly string _rootDir;
+    private readonly string? _gameRootDir;
     private TcpListener? _listener;
     private bool _running;
+
+    private sealed record CachedHash(long Size, long MtimeTicks, string Sha256);
+    private readonly ConcurrentDictionary<string, CachedHash> _hashCache = new(StringComparer.OrdinalIgnoreCase);
 
     public AssetServer(int port, string rootDir)
     {
         _port = port;
         _rootDir = Path.GetFullPath(rootDir);
+        _gameRootDir = Directory.GetParent(_rootDir)?.FullName;
     }
 
     public void Start()
@@ -95,6 +100,19 @@ public class AssetServer
 
     private async Task ServeFile(NetworkStream stream, string urlPath)
     {
+        if (urlPath.Equals("/client-patch/manifest.json", StringComparison.OrdinalIgnoreCase))
+        {
+            await ServeClientPatchManifest(stream);
+            return;
+        }
+        const string patchFilesPrefix = "/client-patch/files/";
+        if (urlPath.StartsWith(patchFilesPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            string relPatch = Uri.UnescapeDataString(urlPath.Substring(patchFilesPrefix.Length)).TrimStart('/');
+            await ServeClientPatchFile(stream, relPatch);
+            return;
+        }
+
         const string prefix = "/AssetBundles/";
         if (!urlPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
         {
@@ -114,6 +132,80 @@ public class AssetServer
 
         byte[] body = await File.ReadAllBytesAsync(fullPath);
         await WriteResponse(stream, 200, "application/octet-stream", body);
+    }
+
+    private List<(string relPath, string fullPath)> EnumerateClientPatchFiles()
+    {
+        var list = new List<(string, string)>();
+        if (string.IsNullOrEmpty(_gameRootDir) || !Directory.Exists(_gameRootDir))
+            return list;
+
+        string customDll = Path.Combine(_gameRootDir, "Tank_Data", "Managed", "GwtCustomTanks.dll");
+        if (File.Exists(customDll))
+        {
+            list.Add(("Tank_Data/Managed/GwtCustomTanks.dll", customDll));
+            string asmDll = Path.Combine(_gameRootDir, "Tank_Data", "Managed", "Assembly-CSharp.dll");
+            if (File.Exists(asmDll))
+                list.Add(("Tank_Data/Managed/Assembly-CSharp.dll", asmDll));
+        }
+
+        string customDir = Path.Combine(_rootDir, "custom");
+        if (Directory.Exists(customDir))
+        {
+            foreach (var f in Directory.GetFiles(customDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                string name = Path.GetFileName(f);
+                if (name.EndsWith(".part", StringComparison.OrdinalIgnoreCase)) continue;
+                list.Add(($"AssetBundles/custom/{name}", f));
+            }
+        }
+        return list;
+    }
+
+    private string GetCachedSha256(string fullPath, long size, long mtimeTicks)
+    {
+        if (_hashCache.TryGetValue(fullPath, out var cached)
+            && cached.Size == size
+            && cached.MtimeTicks == mtimeTicks)
+            return cached.Sha256;
+
+        using var sha = SHA256.Create();
+        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        string hex = Convert.ToHexString(sha.ComputeHash(fs)).ToLowerInvariant();
+        _hashCache[fullPath] = new CachedHash(size, mtimeTicks, hex);
+        return hex;
+    }
+
+    private async Task ServeClientPatchManifest(NetworkStream stream)
+    {
+        var entries = new List<object>();
+        foreach (var (rel, full) in EnumerateClientPatchFiles())
+        {
+            try
+            {
+                var fi = new FileInfo(full);
+                string hash = GetCachedSha256(full, fi.Length, fi.LastWriteTimeUtc.Ticks);
+                entries.Add(new { path = rel, size = fi.Length, sha256 = hash });
+            }
+            catch { }
+        }
+        byte[] json = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { files = entries }));
+        await WriteResponse(stream, 200, "application/json; charset=utf-8", json);
+    }
+
+    private async Task ServeClientPatchFile(NetworkStream stream, string relPatch)
+    {
+        string norm = relPatch.Replace('\\', '/');
+        foreach (var (rel, full) in EnumerateClientPatchFiles())
+        {
+            if (rel.Equals(norm, StringComparison.OrdinalIgnoreCase) && File.Exists(full))
+            {
+                byte[] body = await File.ReadAllBytesAsync(full);
+                await WriteResponse(stream, 200, "application/octet-stream", body);
+                return;
+            }
+        }
+        await WriteResponse(stream, 404, "text/plain", Encoding.UTF8.GetBytes("404 Not Found"));
     }
 
     private static async Task WriteResponse(NetworkStream stream, int statusCode, string contentType, byte[] body)

@@ -136,14 +136,6 @@ public static class UpdaterService
                     need = false;
                     actualHash = entry.Sha256;
                 }
-                else if (entry.Path.Equals("Tank_Data/Managed/Assembly-CSharp.dll", StringComparison.OrdinalIgnoreCase)
-                         && fi.Length > 0
-                         && File.Exists(Path.Combine(gameDir, "Tank_Data", "Managed", "GwtCustomTanks.dll")))
-                {
-                    // Preserve locally patched Assembly-CSharp.dll when custom tank mod (GwtCustomTanks.dll) is installed.
-                    need = false;
-                    actualHash = entry.Sha256;
-                }
                 else if (fi.Length == entry.Size)
                 {
                     if (!forceFullHashCheck
@@ -693,6 +685,123 @@ public static class UpdaterService
         var parts = entry.Path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
         var escaped = string.Join('/', parts.Select(Uri.EscapeDataString));
         return baseUrl + escaped;
+    }
+
+    private sealed class ClientPatchManifest
+    {
+        [JsonPropertyName("files")]
+        public List<ManifestFileEntry>? Files { get; set; }
+    }
+
+    /// <summary>
+    /// Synchronizes client mod files (GwtCustomTanks.dll, patched Assembly-CSharp.dll, custom meshes/icons)
+    /// directly from the connected host's AssetServer (/client-patch/manifest.json) before Tank.exe starts,
+    /// guaranteeing every online friend has identical custom tanks & unlocked hidden maps as the host.
+    /// </summary>
+    public static async Task<(int DownloadedCount, string Summary)> SyncClientPatchFromServerAsync(
+        string host,
+        int assetPort,
+        string gameDir,
+        Action<string>? log,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(host) || assetPort <= 0 || string.IsNullOrWhiteSpace(gameDir))
+            return (0, "пропущено");
+
+        string baseUrl = $"http://{host.Trim()}:{assetPort}/client-patch/";
+        try
+        {
+            using var manifestCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            manifestCts.CancelAfter(TimeSpan.FromSeconds(5));
+            using var resp = await Http.GetAsync(baseUrl + "manifest.json", manifestCts.Token);
+            if (!resp.IsSuccessStatusCode)
+                return (0, $"сервер не отдаёт client-patch (HTTP {(int)resp.StatusCode})");
+
+            await using var ms = await resp.Content.ReadAsStreamAsync(manifestCts.Token);
+            var patch = await JsonSerializer.DeserializeAsync<ClientPatchManifest>(ms, JsonOpts, manifestCts.Token);
+            if (patch?.Files == null || patch.Files.Count == 0)
+                return (0, "нет мод-файлов на сервере");
+
+            int updated = 0;
+            long updatedBytes = 0;
+            foreach (var entry in patch.Files)
+            {
+                if (string.IsNullOrWhiteSpace(entry.Path)) continue;
+                string targetPath = ResolveSafePath(gameDir, entry.Path);
+                bool need = true;
+                if (File.Exists(targetPath))
+                {
+                    var fi = new FileInfo(targetPath);
+                    if (fi.Length == entry.Size && !string.IsNullOrWhiteSpace(entry.Sha256))
+                    {
+                        string localHash = await ComputeSha256Async(targetPath, ct);
+                        if (string.Equals(localHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                            need = false;
+                    }
+                }
+                if (!need) continue;
+
+                string? dir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                string tempPath = targetPath + ".part";
+                string fileUrl = baseUrl + "files/" + string.Join("/",
+                    entry.Path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.EscapeDataString));
+
+                using var dlCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                dlCts.CancelAfter(TimeSpan.FromSeconds(45));
+                using (var fResp = await Http.GetAsync(fileUrl, HttpCompletionOption.ResponseHeadersRead, dlCts.Token))
+                {
+                    fResp.EnsureSuccessStatusCode();
+                    await using var net = await fResp.Content.ReadAsStreamAsync(dlCts.Token);
+                    await using var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+                    await net.CopyToAsync(fs, dlCts.Token);
+                }
+
+                if (!string.IsNullOrWhiteSpace(entry.Sha256))
+                {
+                    string dlHash = await ComputeSha256Async(tempPath, ct);
+                    if (!string.Equals(dlHash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { File.Delete(tempPath); } catch { }
+                        throw new IOException($"Контрольная сумма client-patch не совпала: {entry.Path}");
+                    }
+                }
+
+                File.Move(tempPath, targetPath, overwrite: true);
+                updated++;
+                updatedBytes += entry.Size;
+                log?.Invoke($"[Patch] Обновлён файл клиента с сервера: {entry.Path} ({entry.Size / 1024.0:F0} КБ)");
+            }
+
+            if (updated > 0)
+            {
+                // Refresh local state cache for updated files so UpdaterService doesn't re-flag them
+                var cache = LoadStateCache(gameDir);
+                foreach (var entry in patch.Files)
+                {
+                    if (string.IsNullOrWhiteSpace(entry.Path)) continue;
+                    string tp = ResolveSafePath(gameDir, entry.Path);
+                    if (File.Exists(tp))
+                    {
+                        var fi = new FileInfo(tp);
+                        cache.Files[entry.Path] = new CachedFileState
+                        {
+                            Size = fi.Length,
+                            MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks,
+                            Sha256 = entry.Sha256,
+                        };
+                    }
+                }
+                SaveStateCache(gameDir, cache);
+                return (updated, $"обновлено {updated} ф. ({updatedBytes / (1024.0 * 1024.0):F2} МБ)");
+            }
+            return (0, "мод-файлы актуальны");
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[Patch] Синхронизация с сервером пропущена: {ex.Message}");
+            return (0, ex.Message);
+        }
     }
 
     private static string ResolveSafePath(string rootDir, string relativePath)

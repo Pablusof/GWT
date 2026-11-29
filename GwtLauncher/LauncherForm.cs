@@ -52,6 +52,12 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.19", "29 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "Автосинхронизация клиентского мода для друзей по сети: сервер (AssetServer :18081 /client-patch/) и лаунчер теперь автоматически докачивают пропатченный Assembly-CSharp.dll, GwtCustomTanks.dll и ассеты ТЭТ-100 перед запуском игры.",
+            "Обновлён manifest.json (gameVersion 1.0.2): 4 файла клиентского мода (~7.6 МБ) вынесены на прямую загрузку без перекачивания 500-МБ архивов.",
+            "Исправлен рассинхрон карт и списков команд у друзей на разблокированных картах (Великий каньон, Зимний лес, Большой Лион) и в боях с ТЭТ-100.",
+        }),
         new("v1.5.18", "29 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
         {
             "Исправлен засвет и отрисовка врагов за кругом обзора: 3D-модели вражеских танков теперь отображаются строго в пределах 400-метрового белого пунктирного круга отрисовки (как в клиенте; дальние засветы союзников видны только на мини-карте).",
@@ -1761,6 +1767,19 @@ public sealed class LauncherForm : Form, IBackdropProvider
                         "Никнейм занят", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+            }
+
+            // Sync client mod files (GwtCustomTanks.dll, patched Assembly-CSharp.dll, custom tank/map assets)
+            // directly from the connected host's AssetServer so online friends always match the host's maps & tanks.
+            if (!LauncherSettings.IsLocalHost(targetHost))
+            {
+                _statusCaptionText = "СИНХРОНИЗАЦИЯ МОДА...";
+                Invalidate(false);
+                var (patchCnt, patchInfo) = await UpdaterService.SyncClientPatchFromServerAsync(
+                    targetHost, _settings.AssetPort, GameDir,
+                    msg => AppendLog(msg),
+                    CancellationToken.None);
+                AppendLog($"[Patch] Клиентский мод: {patchInfo}");
             }
 
             if (Directory.Exists(Path.Combine(GameDir, "showcase_level0")))
