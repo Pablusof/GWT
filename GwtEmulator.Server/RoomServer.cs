@@ -237,6 +237,28 @@ public class RoomServer : GameServer
             list.Add(new ObstacleBox(276.5f, 414f, 279f, 528f, 0f, 32f));
             list.Add(new ObstacleBox(295f, 414f, 297.5f, 528f, 0f, 32f));
         }
+        else if (mapId == 70)
+        {
+            // Keep Big Lion canal bridge roadways clear while sealing bridge side parapets.
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                var b = list[i];
+                bool midBridge = b.Z1 >= 884f && b.Z2 <= 933f
+                    && ((b.X1 >= 568f && b.X2 <= 598f) || (b.X1 >= 702f && b.X2 <= 732f));
+                bool sideBridge = b.Z1 >= 929f && b.Z2 <= 961f
+                    && ((b.X1 >= 185f && b.X2 <= 215f) || (b.X1 >= 1085f && b.X2 <= 1115f));
+                if ((midBridge || sideBridge) && (b.X2 - b.X1) > 4f && b.YTop <= 72.0f)
+                    list.RemoveAt(i);
+            }
+            list.Add(new ObstacleBox(566.5f, 885f, 569f, 932f, 54f, 74f));
+            list.Add(new ObstacleBox(597f,   885f, 599.5f, 932f, 54f, 74f));
+            list.Add(new ObstacleBox(700.5f, 885f, 703f, 932f, 54f, 74f));
+            list.Add(new ObstacleBox(731f,   885f, 733.5f, 932f, 54f, 74f));
+            list.Add(new ObstacleBox(183.5f, 930f, 186f, 960f, 52f, 68f));
+            list.Add(new ObstacleBox(214f,   930f, 216.5f, 960f, 52f, 68f));
+            list.Add(new ObstacleBox(1083.5f, 930f, 1086f, 960f, 52f, 68f));
+            list.Add(new ObstacleBox(1114f,   930f, 1116.5f, 960f, 52f, 68f));
+        }
         else if (mapId == 74)
         {
             // Keep SmallLion canal bridges traversable on top of piers while sealing bridge sides.
@@ -2553,8 +2575,9 @@ public class RoomServer : GameServer
     }
 
     private const float SpotRange      = 320f; // fallback view range (world units)
+    public const float MaxRenderRange = 400f; // exact client minimap white dashed RenderCircleTrans & max VisionCircle (Assembly-CSharp.cs:238983)
     private const float ProxySpotRange = 72f;  // X-ray auto-spot through walls/hills (~65-75m)
-    private const double FireRevealSec = 3.0;  // gun flash expands detection range
+    private const double FireRevealSec = 3.0;  // gun flash strips target camouflage (never exceeds spotter view circle)
     private const double SpotHoldSec   = 3.5;  // linger after losing LOS/range (kills flicker)
 
     private bool HasSpotLineOfSight(BattleRoom room, RoomPlayer spotter, RoomPlayer target, ObstacleBox[] obstacles)
@@ -2593,20 +2616,9 @@ public class RoomServer : GameServer
 
     private float ComputeHumanDetectRange(float rawView, long playerGuid, long tankGuid)
     {
-        float mult = BotCombatProfiles.VisionScale * 1.15f;
-        if (_crewRepo != null && tankGuid != 0)
-        {
-            try
-            {
-                var crew = _crewRepo.GetPlayerCrew(playerGuid)
-                                    .FirstOrDefault(c => c.TankGuid == tankGuid);
-                int crewLv = crew?.CurLv ?? 0;
-                if (crewLv > 0)
-                    mult *= 1f + Math.Min(crewLv, 12) * 0.015f;
-            }
-            catch { }
-        }
-        float range = Math.Clamp(rawView * mult, BotCombatProfiles.MinDetect, 420f);
+        // rawView = attrs[20] (ECircularVisionRadiusRange), which already includes turret view_range,
+        // crew skills, and equipment optics — matching the green dotted view circle drawn on the minimap.
+        float range = Math.Clamp(rawView * BotCombatProfiles.VisionScale, BotCombatProfiles.MinDetect, MaxRenderRange);
         Console.WriteLine($"[RS] PlayerDetectRange: base={rawView:F0}, effective={range:F0}");
         return range;
     }
@@ -2620,11 +2632,14 @@ public class RoomServer : GameServer
         if (IsConcealedBySmoke(room, target.PosX, target.PosZ, now) || IsConcealedBySmoke(room, spotter.PosX, spotter.PosZ, now))
             return false;
 
-        float range = spotter.DetectRange > 0f ? spotter.DetectRange : SpotRange;
+        float range = Math.Min(spotter.DetectRange > 0f ? spotter.DetectRange : SpotRange, MaxRenderRange);
+        bool firedRecently = (now - target.LastFireTime).TotalSeconds <= FireRevealSec;
         if (target.HideFactor > 0f)
-            range *= Math.Max(0.45f, 1f - target.HideFactor * 0.5f);
-        if ((now - target.LastFireTime).TotalSeconds <= FireRevealSec)
-            range = MathF.Max(range * 1.35f, 360f);
+        {
+            // Firing strips 80% of target camouflage, revealing up to the spotter's view circle (never beyond it).
+            float effHide = firedRecently ? target.HideFactor * 0.2f : target.HideFactor;
+            range *= Math.Max(0.45f, 1f - effHide * 0.5f);
+        }
 
         if (dist > range) return false;
         return HasSpotLineOfSight(room, spotter, target, obstacles);
@@ -3664,7 +3679,7 @@ public class RoomServer : GameServer
                 else if (lateral > 80f) botPlayer.Front = BotFront.Right;
             }
             botPlayer.Skill       = BotSkill.Roll(_random);
-            botPlayer.DetectRange = botPlayer.Profile.DetectRange * BotSkill.ViewMult(botPlayer.Skill);
+            botPlayer.DetectRange = Math.Min(MaxRenderRange, botPlayer.Profile.DetectRange * BotSkill.ViewMult(botPlayer.Skill));
             try
             {
                 var bAttrs = _gameTables.BuildTankAttributes(botTankEntry, botPlayer.MainGunID, botPlayer.CurrentShellId, botPlayer.MaxHp);
@@ -3871,53 +3886,67 @@ public class RoomServer : GameServer
 
                 lock (human.SpotLock)
                 {
-                    var nowSpotted = new HashSet<long>();
-                    var newlyLitAlive = new List<long>();
-                    var newlyLitAny   = new List<RoomPlayer>();
+                    var minimapSpotted = new HashSet<long>(); // all team-spotted living enemies (shown on minimap)
+                    var nowRendered    = new HashSet<long>(); // subset within MaxRenderRange (400m white dashed circle) shown in 3D
+                    var newlyLitAlive  = new List<long>();
+                    var newlyLitAny    = new List<RoomPlayer>();
 
                     foreach (var p in room.Players.Values)
                     {
                         if (p.Group == playerGroup) continue; // only enemies
                         if (!p.IsLoaded) continue;
 
+                        bool inRenderCircle = Distance2D(human, p) <= MaxRenderRange;
+
                         if (p.IsDead)
                         {
                             // Never hide an already-spotted dead tank with PK_RC_TankHide:
                             // PlayerProxy.OnHide teleports _trans to (-2000,-2000,-2000) and destroys
                             // the wreck. Keep spotted wrecks visible, and reveal unspotted wrecks
-                            // once an ally gets LOS/range on them.
-                            if (human.SpottedEnemies.Contains(p.PlayerGUID) || IsSpottedBy(p, playerGroup, room))
+                            // once an ally gets LOS/range on them inside the render circle.
+                            if (human.SpottedEnemies.Contains(p.PlayerGUID)
+                                || (inRenderCircle && IsSpottedBy(p, playerGroup, room)))
                             {
-                                nowSpotted.Add(p.PlayerGUID);
+                                nowRendered.Add(p.PlayerGUID);
                                 if (!human.SpottedEnemies.Contains(p.PlayerGUID))
                                     newlyLitAny.Add(p);
                             }
                             continue;
                         }
 
+                        bool teamSpotted = false;
                         if (IsSpottedBy(p, playerGroup, room))
                         {
                             human.SpotHoldUntil[p.PlayerGUID] = now.AddSeconds(SpotHoldSec);
-                            nowSpotted.Add(p.PlayerGUID);
+                            teamSpotted = true;
+                        }
+                        else if (human.SpotHoldUntil.TryGetValue(p.PlayerGUID, out var holdUntil)
+                            && now < holdUntil)
+                        {
+                            // Keep briefly spotted while grace window holds so targets do not
+                            // blink invisible for 0.15-0.3s across small corners/crests.
+                            teamSpotted = true;
+                        }
+
+                        if (!teamSpotted) continue;
+                        minimapSpotted.Add(p.PlayerGUID);
+
+                        // 3D tank visibility strictly respects the client's 400m white dashed RenderCircleTrans:
+                        // enemies spotted by allies further than 400m appear ONLY on the minimap, never in 3D.
+                        if (inRenderCircle)
+                        {
+                            nowRendered.Add(p.PlayerGUID);
                             if (!human.SpottedEnemies.Contains(p.PlayerGUID))
                             {
                                 newlyLitAlive.Add(p.PlayerGUID);
                                 newlyLitAny.Add(p);
                             }
                         }
-                        else if (human.SpottedEnemies.Contains(p.PlayerGUID)
-                            && human.SpotHoldUntil.TryGetValue(p.PlayerGUID, out var holdUntil)
-                            && now < holdUntil)
-                        {
-                            // Keep briefly spotted while grace window holds so targets do not
-                            // blink invisible for 0.15-0.3s across small corners/crests.
-                            nowSpotted.Add(p.PlayerGUID);
-                        }
                     }
 
-                    // Newly spotted enemies -> push their real world transform FIRST while IsShow is still false
-                    // (DictateListControl.SetPlayerOperation snaps _trans.position from -2000), then set ViewState=2
-                    // and notify BeLighted (alive only).
+                    // Newly spotted enemies within 400m render circle -> push their real world transform FIRST
+                    // while IsShow is still false (DictateListControl snaps _trans.position from -2000),
+                    // then set ViewState=2 and notify BeLighted (alive only).
                     if (newlyLitAny.Count > 0)
                     {
                         foreach (var litPlayer in newlyLitAny)
@@ -3933,21 +3962,24 @@ public class RoomServer : GameServer
                         }
                     }
 
-                    // Living enemies whose spot expired -> ViewState=0 + TankHide.
+                    // Living enemies whose spot expired OR who moved outside the 400m render circle -> ViewState=0 + TankHide.
                     // Never send TankHide for dead tanks or despawned wave bots.
                     var nowDark = human.SpottedEnemies
-                        .Except(nowSpotted)
+                        .Except(nowRendered)
                         .Where(guid => room.Players.TryGetValue(guid, out var ep) && !ep.IsDead)
                         .ToArray();
                     if (nowDark.Length > 0)
                     {
                         SendHideEnemies(human.Session!, nowDark);
                         foreach (var guid in nowDark)
-                            human.SpotHoldUntil.Remove(guid);
+                        {
+                            if (!minimapSpotted.Contains(guid))
+                                human.SpotHoldUntil.Remove(guid);
+                        }
                     }
 
                     human.SpottedEnemies.Clear();
-                    foreach (var id in nowSpotted) human.SpottedEnemies.Add(id);
+                    foreach (var id in nowRendered) human.SpottedEnemies.Add(id);
 
                     // Minimap этого игрока: союзники всегда, враги — только засвеченные живые.
                     var pkt = new PK_RC_LittleMapSyn();
@@ -3955,7 +3987,7 @@ public class RoomServer : GameServer
                     {
                         if (p.IsDead) continue;
                         bool isAlly = p.Group == playerGroup;
-                        if (!isAlly && !nowSpotted.Contains(p.PlayerGUID)) continue;
+                        if (!isAlly && !minimapSpotted.Contains(p.PlayerGUID)) continue;
                         if (!p.IsLoaded) continue;   // v14: клиент ещё не создал этот танк
                         pkt.Players.Add((p.PlayerGUID, (int)p.PosX, (int)p.PosZ));
                     }
@@ -4724,7 +4756,7 @@ public class RoomServer : GameServer
         if (room.GameMode != BattleGameMode.Defense)
             bot.Front   = ((int)(Math.Abs(guid) % 3) - 1) switch { -1 => BotFront.Left, 0 => BotFront.Center, _ => BotFront.Right };
         bot.Skill       = BotSkill.Roll(_random);
-        bot.DetectRange = bot.Profile.DetectRange * BotSkill.ViewMult(bot.Skill);
+        bot.DetectRange = Math.Min(MaxRenderRange, bot.Profile.DetectRange * BotSkill.ViewMult(bot.Skill));
         try
         {
             var bAttrs = _gameTables.BuildTankAttributes(entry, bot.MainGunID, bot.CurrentShellId, bot.MaxHp);
@@ -9223,7 +9255,7 @@ public class RoomServer : GameServer
                                 human.SpottedEnemies.Remove(deadBot.PlayerGUID);
                                 human.SpotHoldUntil.Remove(deadBot.PlayerGUID);
                                 bool ally    = human.Group == deadBot.Group;
-                                bool visible = ally || IsSpottedBy(deadBot, human.Group, room);
+                                bool visible = ally || (Distance2D(human, deadBot) <= MaxRenderRange && IsSpottedBy(deadBot, human.Group, room));
                                 if (!visible) continue;
                                 try
                                 {
