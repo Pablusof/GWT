@@ -52,6 +52,10 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.9", "29 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "ТЭТ-100: исправлена перезарядка барабана на 2 снаряда — КД внутри барабана ровно 4 с (clip_cd = 4, без автоочереди), полная перезарядка барабана 12 с (EReloadTime = 12).",
+        }),
         new("v1.5.8", "29 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
         {
             "Реалистичный разгон танков по удельной мощности (л.с./т): убран мгновенный линейный разгон за 3 с для всех машин — добавлен плавный набор оборотов двигателя (1.25 с), кривая крутящего момента по скорости и учёт сопротивления грунтов и поворотов.",

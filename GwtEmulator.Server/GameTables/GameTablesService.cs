@@ -303,6 +303,7 @@ public class GameTablesService
     private static readonly Dictionary<string, float> ReloadOverrideSeconds = new(StringComparer.OrdinalIgnoreCase)
     {
         { "t_vehicle_name_1K-17", 22.0f },
+        { "t_vehicle_name_TET100", 12.0f },
         { "t_vehicle_name_A-20", 2.653f },
         { "t_vehicle_name_A-34", 4.921f },
         { "t_vehicle_name_A30", 5.1f },

@@ -177,9 +177,9 @@ namespace GwtCustomTanks
                         g.use_turret = Tet100TurretId.ToString();
                         g.use_vehicle = Tet100VehicleId.ToString();
                         g.clip_count = 2;
-                        g.clip_cd = 12f;
-                        g.fire_count = 2;
-                        SetFieldIfExists(g, "fire_cd", 4f);
+                        g.clip_cd = 4f;
+                        g.fire_count = 0;
+                        SetFieldIfExists(g, "fire_cd", 0f);
                         dic[Tet100GunId] = g;
                     }
                 }
