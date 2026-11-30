@@ -46,6 +46,7 @@ namespace GwtCustomTanks
         private string _pendingNick = string.Empty;
         private AsyncProbeResult _activeProbe;
         private float _serverStartDeadline;
+        private float _step4Deadline;
         private float _nextPollAt;
         private string _statusMessage = string.Empty;
         private bool _statusIsError;
@@ -849,6 +850,7 @@ namespace GwtCustomTanks
         {
             public volatile bool Done;
             public volatile bool Ok;
+            public volatile string Stage = string.Empty;
             public string Error = string.Empty;
         }
 
@@ -966,7 +968,25 @@ namespace GwtCustomTanks
 
             if (_connectStep == 4)
             {
-                if (_activeProbe == null || !_activeProbe.Done) return;
+                if (_activeProbe == null)
+                {
+                    _busy = false;
+                    _connectStep = 0;
+                    SetError("Внутренняя ошибка входа (probe == null).");
+                    return;
+                }
+                if (!_activeProbe.Done)
+                {
+                    if (Time.realtimeSinceStartup >= _step4Deadline)
+                    {
+                        string st = string.IsNullOrEmpty(_activeProbe.Stage) ? "unknown" : _activeProbe.Stage;
+                        _busy = false;
+                        _connectStep = 0;
+                        _activeProbe = null;
+                        SetError("Таймаут авторизации на " + _pendingHost + ":" + DefaultAuthPort + " (этап: " + st + "). Проверь, что порт 18080 не занят другой программой.");
+                    }
+                    return;
+                }
                 if (!_activeProbe.Ok)
                 {
                     string err = _activeProbe.Error;
@@ -982,8 +1002,19 @@ namespace GwtCustomTanks
         private void StartNickSyncStep()
         {
             SetStatus("Вход под ником " + _pendingNick);
-            _activeProbe = StartSetNickRequest(_pendingHost, DefaultAuthPort, _accountId, _pendingNick);
-            _connectStep = 4;
+            try
+            {
+                _activeProbe = StartSetNickRequest(_pendingHost, DefaultAuthPort, _accountId, _pendingNick);
+                _step4Deadline = Time.realtimeSinceStartup + 6.5f;
+                _connectStep = 4;
+            }
+            catch (Exception ex)
+            {
+                _busy = false;
+                _connectStep = 0;
+                _activeProbe = null;
+                SetError("Ошибка запуска авторизации: " + ex.Message);
+            }
         }
 
         private void FinishAndTriggerNativeLogin()
@@ -1129,111 +1160,182 @@ namespace GwtCustomTanks
             }
         }
 
-        private static void EnsureHttpWebRequestRegistered()
+        private static string UrlEncodeUtf8(string value)
         {
-            try
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            var sb = new StringBuilder(bytes.Length * 2);
+            for (int i = 0; i < bytes.Length; i++)
             {
-                WebRequest.Create("http://127.0.0.1/");
-                return;
+                byte b = bytes[i];
+                bool safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+                    || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~';
+                if (safe)
+                    sb.Append((char)b);
+                else
+                    sb.Append('%').Append(b.ToString("X2"));
             }
-            catch (NotSupportedException)
+            return sb.ToString();
+        }
+
+        private static int ParseContentLength(string headers)
+        {
+            if (string.IsNullOrEmpty(headers)) return -1;
+            string[] lines = headers.Split('\n');
+            for (int i = 0; i < lines.Length; i++)
             {
-                // Unity 4 Mono 2.0 fails to load machine.config when the game is unpacked
-                // into a path with Cyrillic/non-ASCII characters, leaving http:/https: unregistered.
-                try
+                string ln = lines[i].Trim();
+                if (ln.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                 {
-                    Type creatorType = typeof(HttpWebRequest).Assembly.GetType("System.Net.HttpRequestCreator", false);
-                    if (creatorType != null)
-                    {
-                        var creator = Activator.CreateInstance(creatorType, true) as IWebRequestCreate;
-                        if (creator != null)
-                        {
-                            WebRequest.RegisterPrefix("http:", creator);
-                            WebRequest.RegisterPrefix("https:", creator);
-                        }
-                    }
+                    int val;
+                    if (int.TryParse(ln.Substring(15).Trim(), out val) && val >= 0)
+                        return val;
                 }
-                catch { }
             }
-            catch { }
+            return -1;
+        }
+
+        private static int FindHeaderEnd(byte[] data, int length, out int sepLen)
+        {
+            sepLen = 0;
+            for (int i = 0; i <= length - 4; i++)
+            {
+                if (data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10)
+                {
+                    sepLen = 4;
+                    return i;
+                }
+            }
+            for (int i = 0; i <= length - 2; i++)
+            {
+                if (data[i] == 10 && data[i + 1] == 10)
+                {
+                    sepLen = 2;
+                    return i;
+                }
+            }
+            return -1;
         }
 
         private static AsyncProbeResult StartSetNickRequest(string host, int authPort, string persId, string nick)
         {
             var res = new AsyncProbeResult();
-            // Raw HTTP/1.1 GET over TcpClient: bypasses Mono 2.0 WebRequest/machine.config
-            // (which breaks in Cyrillic install folders) and ignores Windows HTTP proxies.
-            string pathAndQuery = "/TK/set_nick?persId=" + WWW.EscapeURL(persId) + "&nick=" + WWW.EscapeURL(nick);
+            res.Stage = "init";
+            // Pure raw Socket/TcpClient HTTP/1.1 GET:
+            // - Zero Mono 2.0 WebRequest / machine.config dependency (works in Cyrillic paths)
+            // - Zero Windows HTTP proxy interference
+            // - Strict wall-clock Stopwatch + Socket.Poll timeout (cannot hang even if Mono ignores ReceiveTimeout)
+            // - Stops reading immediately once Content-Length bytes arrive (does not wait for TCP FIN/EOF)
+            string pathAndQuery = "/TK/set_nick?persId=" + UrlEncodeUtf8(persId) + "&nick=" + UrlEncodeUtf8(nick);
             var t = new Thread(delegate()
             {
-                EnsureHttpWebRequestRegistered();
                 TcpClient tcp = null;
                 try
                 {
+                    var sw = Stopwatch.StartNew();
+                    res.Stage = "connect";
                     tcp = new TcpClient();
                     IAsyncResult ar = tcp.BeginConnect(host, authPort, null, null);
                     if (!ar.AsyncWaitHandle.WaitOne(4000, false))
                         throw new Exception("таймаут подключения");
                     tcp.EndConnect(ar);
-                    tcp.ReceiveTimeout = 4000;
-                    tcp.SendTimeout = 4000;
 
-                    using (NetworkStream ns = tcp.GetStream())
+                    Socket sock = tcp.Client;
+                    sock.ReceiveTimeout = 4000;
+                    sock.SendTimeout = 4000;
+
+                    res.Stage = "send";
+                    string reqText =
+                        "GET " + pathAndQuery + " HTTP/1.1\r\n" +
+                        "Host: " + host + ":" + authPort + "\r\n" +
+                        "Connection: close\r\n\r\n";
+                    byte[] reqBytes = Encoding.ASCII.GetBytes(reqText);
+                    int sent = 0;
+                    while (sent < reqBytes.Length)
                     {
-                        string reqText =
-                            "GET " + pathAndQuery + " HTTP/1.1\r\n" +
-                            "Host: " + host + ":" + authPort + "\r\n" +
-                            "Connection: close\r\n\r\n";
-                        byte[] reqBytes = Encoding.ASCII.GetBytes(reqText);
-                        ns.Write(reqBytes, 0, reqBytes.Length);
-                        ns.Flush();
+                        if (sw.ElapsedMilliseconds > 4500)
+                            throw new Exception("таймаут отправки запроса");
+                        int n = sock.Send(reqBytes, sent, reqBytes.Length - sent, SocketFlags.None);
+                        if (n <= 0) throw new Exception("соединение закрыто при отправке");
+                        sent += n;
+                    }
 
-                        using (var ms = new MemoryStream())
+                    res.Stage = "read";
+                    var ms = new MemoryStream();
+                    byte[] buf = new byte[2048];
+                    int headerEnd = -1;
+                    int headerSepLen = 0;
+                    int contentLength = -1;
+
+                    while (sw.ElapsedMilliseconds < 4500)
+                    {
+                        bool readable = sock.Poll(150 * 1000, SelectMode.SelectRead);
+                        if (!readable) continue;
+
+                        int n = sock.Receive(buf, 0, buf.Length, SocketFlags.None);
+                        if (n <= 0) break; // EOF
+
+                        ms.Write(buf, 0, n);
+                        byte[] cur = ms.GetBuffer();
+                        int curLen = (int)ms.Length;
+
+                        if (headerEnd < 0)
                         {
-                            byte[] buf = new byte[2048];
-                            int read;
-                            while ((read = ns.Read(buf, 0, buf.Length)) > 0)
-                                ms.Write(buf, 0, read);
-
-                            string raw = Encoding.UTF8.GetString(ms.ToArray());
-                            if (string.IsNullOrEmpty(raw))
-                                throw new Exception("пустой ответ от сервера");
-
-                            string statusLine = raw;
-                            int nl = raw.IndexOf('\n');
-                            if (nl >= 0) statusLine = raw.Substring(0, nl).Trim();
-
-                            string body = string.Empty;
-                            int sep = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-                            if (sep >= 0)
+                            headerEnd = FindHeaderEnd(cur, curLen, out headerSepLen);
+                            if (headerEnd >= 0)
                             {
-                                body = raw.Substring(sep + 4).Trim();
-                            }
-                            else
-                            {
-                                sep = raw.IndexOf("\n\n", StringComparison.Ordinal);
-                                if (sep >= 0) body = raw.Substring(sep + 2).Trim();
-                            }
-
-                            if (statusLine.IndexOf(" 200", StringComparison.Ordinal) < 0)
-                                throw new Exception(statusLine);
-
-                            if (body.StartsWith("ERR:", StringComparison.OrdinalIgnoreCase))
-                            {
-                                res.Ok = false;
-                                res.Error = body.Substring(4).Trim();
-                            }
-                            else
-                            {
-                                res.Ok = true;
+                                string hdrText = Encoding.ASCII.GetString(cur, 0, headerEnd);
+                                contentLength = ParseContentLength(hdrText);
                             }
                         }
+
+                        if (headerEnd >= 0 && contentLength >= 0)
+                        {
+                            int bodyBytes = curLen - (headerEnd + headerSepLen);
+                            if (bodyBytes >= contentLength)
+                                break;
+                        }
+                    }
+
+                    res.Stage = "parse";
+                    byte[] allBytes = ms.ToArray();
+                    if (allBytes.Length == 0)
+                        throw new Exception("пустой ответ от сервера (таймаут чтения)");
+
+                    string raw = Encoding.UTF8.GetString(allBytes);
+                    string statusLine = raw;
+                    int nl = raw.IndexOf('\n');
+                    if (nl >= 0) statusLine = raw.Substring(0, nl).Trim();
+
+                    string body = string.Empty;
+                    int sep = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    if (sep >= 0)
+                    {
+                        body = raw.Substring(sep + 4).Trim();
+                    }
+                    else
+                    {
+                        sep = raw.IndexOf("\n\n", StringComparison.Ordinal);
+                        if (sep >= 0) body = raw.Substring(sep + 2).Trim();
+                    }
+
+                    if (statusLine.IndexOf(" 200", StringComparison.Ordinal) < 0)
+                        throw new Exception(statusLine);
+
+                    if (body.StartsWith("ERR:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        res.Ok = false;
+                        res.Error = body.Substring(4).Trim();
+                    }
+                    else
+                    {
+                        res.Ok = true;
                     }
                 }
                 catch (Exception ex)
                 {
                     res.Ok = false;
-                    res.Error = "Ошибка авторизации на " + host + ":" + authPort + " (" + ex.Message + ")";
+                    res.Error = "Ошибка авторизации на " + host + ":" + authPort + " [" + res.Stage + "] (" + ex.Message + ")";
                 }
                 finally
                 {
