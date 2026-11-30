@@ -32894,7 +32894,7 @@
       "Type": 1,
       "Price": 340,
       "Currency": 1,
-      "Damage": 700,
+      "Damage": 600,
       "Penetration": 280
     },
     {
@@ -32903,7 +32903,7 @@
       "Type": 3,
       "Price": 1290,
       "Currency": 1,
-      "Damage": 700,
+      "Damage": 600,
       "Penetration": 350
     },
     {
@@ -32912,7 +32912,7 @@
       "Type": 2,
       "Price": 340,
       "Currency": 1,
-      "Damage": 700,
+      "Damage": 600,
       "Penetration": 68
     }
   ],

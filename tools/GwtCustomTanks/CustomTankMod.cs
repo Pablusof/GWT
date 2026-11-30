@@ -46,6 +46,7 @@ namespace GwtCustomTanks
         private static bool _packLoadAttempted;
         private static bool _dictInjected;
         private static bool _voiceFallbackApplied;
+        private static bool _engineAudioFallbackApplied;
         private static bool _hiddenMapsUnlocked;
 
         // ── 0. Standalone In-Game Menu & Discord RPC hooks (no external launcher needed) ──
@@ -232,7 +233,7 @@ namespace GwtCustomTanks
                         g.use_turret = Tet100TurretId.ToString();
                         g.use_vehicle = Tet100VehicleId.ToString();
                         g.clip_count = 2;
-                        g.clip_cd = 4f;
+                        g.clip_cd = 1f;
                         g.fire_count = 2;
                         SetFieldIfExists(g, "fire_cd", 0.35f);
                         dic[Tet100GunId] = g;
@@ -282,7 +283,12 @@ namespace GwtCustomTanks
                         Debug.Log("[GwtCustomTanks] Registered TET-100 (id=211) in _vehicleDic.");
                     }
                     EnsureCrewVoiceFallbacks(mgr);
+                    EnsureEngineAudioFallbacks(mgr);
                     UnlockHiddenMaps(mgr);
+                }
+                else if (tableName == "engine")
+                {
+                    EnsureEngineAudioFallbacks(mgr);
                 }
                 else if (tableName == "battlemap")
                 {
@@ -422,10 +428,10 @@ namespace GwtCustomTanks
         {
             var dic = GetPrivateField<Dictionary<int, Table_Shell>>(mgr, "_shellDic");
             if (dic == null || dic.Count == 0) return;
-            // 2-shell burst (fire_count=2): 700 damage per shell in each cassette/burst
-            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 700);
-            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 700);
-            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 700);
+            // 2-shell burst (fire_count=2), 1s burst CD (clip_cd=1f): 600 damage per shell
+            InjectShellClone(dic, DonorShell1Id, Tet100Shell1Id, 600);
+            InjectShellClone(dic, DonorShell2Id, Tet100Shell2Id, 600);
+            InjectShellClone(dic, DonorShell3Id, Tet100Shell3Id, 600);
         }
 
         private static void InjectShellClone(Dictionary<int, Table_Shell> dic, int donorId, int newId, int damageHp)
@@ -647,6 +653,52 @@ namespace GwtCustomTanks
             if (!object.ReferenceEquals(fi, null)) fi.SetValue(model, mat);
         }
 
+        // Fix TET-100 track ground trails: ChassisL/R sit at localPosition=0 with vertices baked
+        // at X=+/-1.536m, so stock TrackTrailGenerator computed _leftRightOffset=0 and collapsed
+        // both left & right track marks into a single center trail. Separate all 4 mouths to +/-1.536m.
+        public static void FixCustomTrackTrails(TrackTrailGenerator gen, PlayerProxy proxy)
+        {
+            if (gen == null || proxy == null || proxy.TankData == null || proxy.TankData.VehicleId != Tet100VehicleId)
+                return;
+            try
+            {
+                const float halfTrackSpacing = 1.536f; // exact center of TET100_TrackL / TET100_TrackR
+                const float trackWidth = 0.88f;        // real TET-100 track tread width (~0.816m * 1.08)
+
+                SetFieldIfExists(gen, "_leftRightOffset", halfTrackSpacing);
+                SetFieldIfExists(gen, "_trackWidth", trackWidth);
+
+                Transform genTrans = gen.transform;
+                Transform[] mouthTrans = gen.TrackTrailMouthTransArr;
+                if (mouthTrans != null)
+                {
+                    for (int i = 0; i < mouthTrans.Length; i++)
+                    {
+                        Transform mt = mouthTrans[i];
+                        if (mt == null) continue;
+                        bool isLeft = (i == 0 || i == 2); // 0=FL, 1=FR, 2=BL, 3=BR
+                        Vector3 local = genTrans.InverseTransformPoint(mt.position);
+                        local.x = isLeft ? -halfTrackSpacing : halfTrackSpacing;
+                        mt.position = genTrans.TransformPoint(local);
+                    }
+                }
+
+                TrackTrailMouth[] mouths = gen.TrackTrailMouthArr;
+                if (mouths != null)
+                {
+                    for (int i = 0; i < mouths.Length; i++)
+                    {
+                        if (mouths[i] != null)
+                            mouths[i].TrackWidth = trackWidth;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] FixCustomTrackTrails error: " + ex);
+            }
+        }
+
         private static void HideWheels(List<Transform> wheels)
         {
             if (wheels == null) return;
@@ -654,8 +706,10 @@ namespace GwtCustomTanks
             {
                 if (wheels[i] == null) continue;
                 wheels[i].localScale = Vector3.zero;
-                var mf = wheels[i].GetComponent<MeshFilter>();
-                if (mf != null) mf.sharedMesh = null;
+                // Disable Renderer instead of nulling MeshFilter.sharedMesh so EffectAudioSync dust
+                // emitter (which reads MainLeftWheels[0].mesh.bounds) never throws NullReferenceException.
+                var rdr = wheels[i].GetComponent<Renderer>();
+                if (rdr != null) rdr.enabled = false;
             }
         }
 
@@ -787,6 +841,34 @@ namespace GwtCustomTanks
             m.RecalculateNormals();
             m.RecalculateBounds();
             return m;
+        }
+
+        // Engine 189 (2DG8-M on TET-100 / Obj279) and several Soviet Tier X engines (185, 203)
+        // reference wait_audio=76, whose bundle AssetBundles/3/76 is missing from the client.
+        // Because EffectAudioSync.PlayAudio() requires Idle, Drive, and Climb AudioSources to ALL
+        // be non-null, a missing wait_audio mutes the entire engine. Remap broken IDs to the
+        // authentic Soviet Tier X heavy diesel trio (79/80/90, IS-7 / 1K-17, all present in AssetBundles/3/).
+        private static void EnsureEngineAudioFallbacks(GameTableMgr mgr)
+        {
+            if (_engineAudioFallbackApplied || mgr == null) return;
+            var dic = GetPrivateField<Dictionary<int, Table_Engine>>(mgr, "_engineDic");
+            if (dic == null || dic.Count == 0) return;
+            _engineAudioFallbackApplied = true;
+            int patched = 0;
+            foreach (var kv in dic)
+            {
+                var e = kv.Value;
+                if (e == null) continue;
+                if (e.wait_audio == 76 || e.wait_audio <= 0 || e.drive_audio <= 0 || e.climb_audio <= 0)
+                {
+                    e.wait_audio = 79;
+                    e.drive_audio = 80;
+                    e.climb_audio = 90;
+                    patched++;
+                }
+            }
+            if (patched > 0)
+                Debug.Log("[GwtCustomTanks] Patched " + patched + " Table_Engine entries with valid Soviet heavy diesel audio (79/80/90).");
         }
 
         // CrewVoiceManager.TryGetVoiceId hardcodes isMan=false (reads hp_*_woman columns).
