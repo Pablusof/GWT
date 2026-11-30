@@ -280,7 +280,11 @@ namespace GwtCustomTanks
         }
 
         // Unlock 3 hidden full scenes present in AssetBundles/17/ (018 GreatCanyon,
-        // 019 WinterForest, 024 Lion) whose Table_Battlemap.Mapasset was redirected to "Berlin".
+        // 019 WinterForest, 024 Lion) whose Table_Battlemap.Mapasset was redirected to "Berlin",
+        // and extend camera render_range across all maps so allied 3D tanks remain visible
+        // beyond the 400m render circle (while enemies stay strictly server-gated at 400m).
+        public const int MinFullMapRenderRange = 1600;
+
         private static void UnlockHiddenMaps(GameTableMgr mgr)
         {
             if (_hiddenMapsUnlocked || mgr == null) return;
@@ -301,13 +305,35 @@ namespace GwtCustomTanks
                 patched += PatchBattlemapAsset(dic, 54, "WinterForest", "WinterForest.raw", false);
                 patched += PatchBattlemapAsset(dic, 70, "Lion",         "Lion.raw",         false);
 
-                if (patched > 0)
-                    Debug.Log("[GwtCustomTanks] Unlocked hidden battlemaps (GreatCanyon/WinterForest/Lion): " + patched + " entries.");
+                int extended = ExtendBattlemapRenderRange(dic);
+
+                if (patched > 0 || extended > 0)
+                    Debug.Log("[GwtCustomTanks] Battlemaps patched=" + patched + ", full-map render_range extended=" + extended + " entries.");
             }
             catch (Exception ex)
             {
                 Debug.LogWarning("[GwtCustomTanks] UnlockHiddenMaps error: " + ex);
             }
+        }
+
+        private static int ExtendBattlemapRenderRange(Dictionary<int, Table_Battlemap> dic)
+        {
+            int extended = 0;
+            foreach (var kv in dic)
+            {
+                var m = kv.Value;
+                if (m == null) continue;
+                double len = m.MAP_length > 0 ? m.MAP_length : 1000;
+                double wid = m.MAP_width  > 0 ? m.MAP_width  : 1000;
+                int mapDiag = (int)Math.Ceiling(Math.Sqrt(len * len + wid * wid));
+                int desired = Math.Max(MinFullMapRenderRange, mapDiag + 200);
+                if (m.render_range < desired)
+                {
+                    m.render_range = desired;
+                    extended++;
+                }
+            }
+            return extended;
         }
 
         private static int PatchBattlemapAsset(Dictionary<int, Table_Battlemap> dic, int mapId, string asset, string heightMap, bool fillLargeGps)

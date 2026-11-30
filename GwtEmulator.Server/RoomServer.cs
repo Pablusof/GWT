@@ -9305,6 +9305,35 @@ public class RoomServer : GameServer
                             AttackerGUID = target.PlayerGUID, PlayerGUID = target.PlayerGUID,
                             CurHp = target.CurHp, Reason = 0,
                         });
+                        // Keep revived human allies immediately visible in 3D to teammates across the entire map
+                        // (client PlayerProxy.OnRelive hides non-main tanks until ViewState=2 / MoveDictate arrives).
+                        foreach (var otherHuman in room.Players.Values.Where(x => !x.IsBot && x.IsLoaded && x.Session != null && x.PlayerGUID != target.PlayerGUID))
+                        {
+                            bool isAlly = otherHuman.Group == target.Group;
+                            bool visible = isAlly || (Distance2D(otherHuman, target) <= MaxRenderRange && IsSpottedBy(target, otherHuman.Group, room));
+                            if (!visible) continue;
+                            lock (otherHuman.SpotLock)
+                            {
+                                try
+                                {
+                                    otherHuman.Session!.Send(BuildSnapshotMovePacket(target));
+                                    otherHuman.Session.Send(new PK_RC_ViewState
+                                    {
+                                        Players = new[] { (target.PlayerGUID, (byte)2) },
+                                    });
+                                    otherHuman.Session.Send(new PK_RC_BeLighted
+                                    {
+                                        PlayerGuids = new[] { target.PlayerGUID },
+                                    });
+                                    if (!isAlly)
+                                    {
+                                        otherHuman.SpottedEnemies.Add(target.PlayerGUID);
+                                        otherHuman.SpotHoldUntil[target.PlayerGUID] = DateTime.UtcNow.AddSeconds(SpotHoldSec);
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
                     });
                 }
                 else if (botRespawns)

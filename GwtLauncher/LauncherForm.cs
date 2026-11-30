@@ -52,6 +52,12 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.21", "30 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "Видимость союзников за кругом обзора и кругом отрисовки: в клиентском моде (GwtCustomTanks.dll) расширена дальность отрисовки камеры (render_range / farClipPlane) на всю диагональ карты (>= 1600 м, до 3030 м на «Аль Карфаге»), поэтому 3D-модели и контуры союзников больше не пропадают дальше 400 м.",
+            "Видимость врагов в 3D при этом по-прежнему строго ограничена сервером по 400-метровому белому кругу отрисовки (дальние засветы союзников видны только на мини-карте).",
+            "Исправлена мгновенная видимость возрождённых живых союзников (в режимах Возрождение/Оборона/Генералы) после PK_RC_Revive, а обновлённый GwtCustomTanks.dll автоматически синхронизируется друзьям (gameVersion 1.0.3).",
+        }),
         new("v1.5.20", "29 ноября 2026", "ГЕЙМПЛЕЙ", SpaceTheme.AccentGreen, new[]
         {
             "Рандомные русские и английские ники ботов: вместо Bot_1..Bot_19 каждый бот в бою, обороне и таблице результатов получает уникальный реалистичный ник (50/50 RU и EN).",
