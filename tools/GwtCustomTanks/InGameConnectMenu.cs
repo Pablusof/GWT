@@ -1129,30 +1129,104 @@ namespace GwtCustomTanks
             }
         }
 
+        private static void EnsureHttpWebRequestRegistered()
+        {
+            try
+            {
+                WebRequest.Create("http://127.0.0.1/");
+                return;
+            }
+            catch (NotSupportedException)
+            {
+                // Unity 4 Mono 2.0 fails to load machine.config when the game is unpacked
+                // into a path with Cyrillic/non-ASCII characters, leaving http:/https: unregistered.
+                try
+                {
+                    Type creatorType = typeof(HttpWebRequest).Assembly.GetType("System.Net.HttpRequestCreator", false);
+                    if (creatorType != null)
+                    {
+                        var creator = Activator.CreateInstance(creatorType, true) as IWebRequestCreate;
+                        if (creator != null)
+                        {
+                            WebRequest.RegisterPrefix("http:", creator);
+                            WebRequest.RegisterPrefix("https:", creator);
+                        }
+                    }
+                }
+                catch { }
+            }
+            catch { }
+        }
+
         private static AsyncProbeResult StartSetNickRequest(string host, int authPort, string persId, string nick)
         {
             var res = new AsyncProbeResult();
-            string url = "http://" + host + ":" + authPort + "/TK/set_nick?persId=" + WWW.EscapeURL(persId) + "&nick=" + WWW.EscapeURL(nick);
+            // Raw HTTP/1.1 GET over TcpClient: bypasses Mono 2.0 WebRequest/machine.config
+            // (which breaks in Cyrillic install folders) and ignores Windows HTTP proxies.
+            string pathAndQuery = "/TK/set_nick?persId=" + WWW.EscapeURL(persId) + "&nick=" + WWW.EscapeURL(nick);
             var t = new Thread(delegate()
             {
+                EnsureHttpWebRequestRegistered();
+                TcpClient tcp = null;
                 try
                 {
-                    var req = (HttpWebRequest)WebRequest.Create(url);
-                    req.Method = "GET";
-                    req.Timeout = 4000;
-                    req.ReadWriteTimeout = 4000;
-                    using (var resp = (HttpWebResponse)req.GetResponse())
-                    using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    tcp = new TcpClient();
+                    IAsyncResult ar = tcp.BeginConnect(host, authPort, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(4000, false))
+                        throw new Exception("таймаут подключения");
+                    tcp.EndConnect(ar);
+                    tcp.ReceiveTimeout = 4000;
+                    tcp.SendTimeout = 4000;
+
+                    using (NetworkStream ns = tcp.GetStream())
                     {
-                        string body = (sr.ReadToEnd() ?? string.Empty).Trim();
-                        if (body.StartsWith("ERR:", StringComparison.OrdinalIgnoreCase))
+                        string reqText =
+                            "GET " + pathAndQuery + " HTTP/1.1\r\n" +
+                            "Host: " + host + ":" + authPort + "\r\n" +
+                            "Connection: close\r\n\r\n";
+                        byte[] reqBytes = Encoding.ASCII.GetBytes(reqText);
+                        ns.Write(reqBytes, 0, reqBytes.Length);
+                        ns.Flush();
+
+                        using (var ms = new MemoryStream())
                         {
-                            res.Ok = false;
-                            res.Error = body.Substring(4).Trim();
-                        }
-                        else
-                        {
-                            res.Ok = true;
+                            byte[] buf = new byte[2048];
+                            int read;
+                            while ((read = ns.Read(buf, 0, buf.Length)) > 0)
+                                ms.Write(buf, 0, read);
+
+                            string raw = Encoding.UTF8.GetString(ms.ToArray());
+                            if (string.IsNullOrEmpty(raw))
+                                throw new Exception("пустой ответ от сервера");
+
+                            string statusLine = raw;
+                            int nl = raw.IndexOf('\n');
+                            if (nl >= 0) statusLine = raw.Substring(0, nl).Trim();
+
+                            string body = string.Empty;
+                            int sep = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                            if (sep >= 0)
+                            {
+                                body = raw.Substring(sep + 4).Trim();
+                            }
+                            else
+                            {
+                                sep = raw.IndexOf("\n\n", StringComparison.Ordinal);
+                                if (sep >= 0) body = raw.Substring(sep + 2).Trim();
+                            }
+
+                            if (statusLine.IndexOf(" 200", StringComparison.Ordinal) < 0)
+                                throw new Exception(statusLine);
+
+                            if (body.StartsWith("ERR:", StringComparison.OrdinalIgnoreCase))
+                            {
+                                res.Ok = false;
+                                res.Error = body.Substring(4).Trim();
+                            }
+                            else
+                            {
+                                res.Ok = true;
+                            }
                         }
                     }
                 }
@@ -1163,6 +1237,10 @@ namespace GwtCustomTanks
                 }
                 finally
                 {
+                    if (tcp != null)
+                    {
+                        try { tcp.Close(); } catch { }
+                    }
                     res.Done = true;
                 }
             });

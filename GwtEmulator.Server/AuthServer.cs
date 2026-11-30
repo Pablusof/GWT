@@ -96,24 +96,24 @@ public class AuthServer
                 string responseBody;
                 string contentType = "text/plain; charset=utf-8";
 
-                if (path == "/TK/auth.action")
+                if (path.Equals("/TK/auth.action", StringComparison.OrdinalIgnoreCase))
                 {
                     Console.WriteLine($"[Auth] {requestLine}");
                     responseBody = HandleAuthAction(query);
                 }
-                else if (path == "/TK/login.action")
+                else if (path.Equals("/TK/login.action", StringComparison.OrdinalIgnoreCase))
                 {
                     Console.WriteLine($"[Auth] {requestLine}");
                     responseBody = HandleLoginAction(query);
                 }
-                else if (path == "/TK/set_nick")
+                else if (path.Equals("/TK/set_nick", StringComparison.OrdinalIgnoreCase))
                 {
                     responseBody = HandleSetNicknameAction(query, client.Client.RemoteEndPoint?.ToString() ?? string.Empty);
                 }
-                else if (path == "/admin")
+                else if (path.Equals("/admin", StringComparison.OrdinalIgnoreCase))
                 {
                     var qp = ParseQueryString(query);
-                    if ((qp["cmd"] ?? "") == "set_nick")
+                    if ((qp["cmd"] ?? "").Equals("set_nick", StringComparison.OrdinalIgnoreCase))
                     {
                         responseBody = HandleSetNicknameAction(query, client.Client.RemoteEndPoint?.ToString() ?? string.Empty);
                     }
@@ -124,12 +124,12 @@ public class AuthServer
                     }
                     else
                     {
-                        if ((qp["cmd"] ?? "").StartsWith("list_", StringComparison.Ordinal))
+                        if ((qp["cmd"] ?? "").StartsWith("list_", StringComparison.OrdinalIgnoreCase))
                             contentType = "application/json; charset=utf-8";
                         responseBody = HandleAdminAction(query);
                     }
                 }
-                else if (path == "/panel" || path == "/cheat")
+                else if (path.Equals("/panel", StringComparison.OrdinalIgnoreCase) || path.Equals("/cheat", StringComparison.OrdinalIgnoreCase))
                 {
                     if (!isLocalHost)
                     {
