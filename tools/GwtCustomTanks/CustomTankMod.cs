@@ -233,9 +233,9 @@ namespace GwtCustomTanks
                         g.use_turret = Tet100TurretId.ToString();
                         g.use_vehicle = Tet100VehicleId.ToString();
                         g.clip_count = 2;
-                        g.clip_cd = 1f;
+                        g.clip_cd = 4f;
                         g.fire_count = 2;
-                        SetFieldIfExists(g, "fire_cd", 0.35f);
+                        SetFieldIfExists(g, "fire_cd", 1.0f);
                         dic[Tet100GunId] = g;
                     }
                     InjectTet100Shells(mgr);
@@ -651,6 +651,56 @@ namespace GwtCustomTanks
 
             var fi = typeof(TankModel).GetField(matFieldName, BindingFlags.Instance | BindingFlags.NonPublic);
             if (!object.ReferenceEquals(fi, null)) fi.SetValue(model, mat);
+        }
+
+        // Block clip/burst guns (TET-100, Mars 15, XM815, etc.) from firing during the pre-battle
+        // countdown — stock GunContinuousFire.RequestFire forgot to check ERoomState >= Fighting.
+        public static bool CanClipGunFire()
+        {
+            try
+            {
+                if (RoomGUIManager.CurWarState == WarState.Waiting || RoomGUIManager.CurWarState == WarState.Loading)
+                    return false;
+                if (TK.SceneRoom.Instance == null) return false;
+                var room = TK.SceneRoom.Instance.GetRoom();
+                if (room == null) return false;
+                return room.ERoomState >= TK.ERoomState.Fighting;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        // Prevent AimAreaUI.UpdateReloadAmmoUI from locking TankCannonballOperation.CanControl = false
+        // when the currently selected shell hits 0 while other shell slots still have ammo.
+        public static void KeepShellSwitchUnlocked(AimAreaUI ui)
+        {
+            try
+            {
+                if (TK.SceneRoom.Instance == null) return;
+                var room = TK.SceneRoom.Instance.GetRoom();
+                if (room == null) return;
+                var mainPlayer = room.GetMainPlayer();
+                if (mainPlayer == null || mainPlayer.ShellSlotData == null) return;
+
+                bool hasAnyShell = false;
+                var slots = mainPlayer.ShellSlotData;
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    if (slots[i] != null && slots[i].ID != 0 && slots[i].Count > 0)
+                    {
+                        hasAnyShell = true;
+                        break;
+                    }
+                }
+                if (!hasAnyShell) return;
+
+                var op = UnityEngine.Object.FindObjectOfType(typeof(TankCannonballOperation)) as TankCannonballOperation;
+                if (op != null)
+                    op.CanControl = true;
+            }
+            catch { }
         }
 
         // Fix TET-100 track ground trails: ChassisL/R sit at localPosition=0 with vertices baked

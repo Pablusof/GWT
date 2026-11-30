@@ -3809,7 +3809,7 @@ public class RoomServer : GameServer
             // v12: было 25 — по просьбе снижено до 15 для захвата базы, возрождения и генералов.
             int prepSecs = mode == BattleGameMode.Defense ? 5 : 15;
             room.CombatStartUtc = DateTime.UtcNow.AddSeconds(3 + prepSecs);
-            room.BattleTimeLeft = 359999; // effectively unlimited (no clock timeout)
+            room.BattleTimeLeft = mode == BattleGameMode.Defense ? 1200 : 900; // 15:00 standard, 20:00 defense
             room.Timer          = new Timer(GameTimerTick, room, 1000, 1000);
 
             // v75: было 500 мс — за это время бот мог уже сместиться/скрыться, а клиент
@@ -3892,6 +3892,12 @@ public class RoomServer : GameServer
                     try { hp.Session.Send(new PK_RC_TankShellChange { Flag = 1, ShellId = sid }); }
                     catch { /* player may have disconnected */ }
                 }
+
+                // Start the top-right in-battle countdown HUD (LastTime.OnSynTime -> MM:SS)
+                BroadcastToRoom(room, new PK_RC_FightTimeLeft
+                {
+                    LeftTime = (ushort)Math.Clamp(room.BattleTimeLeft, 0, ushort.MaxValue),
+                });
 
                 if (mode == BattleGameMode.Respawn)
                     BroadcastReviveScore(room);
@@ -7732,9 +7738,32 @@ public class RoomServer : GameServer
             });
     }
 
+    private static int FindNextAvailableShellId(RoomPlayer player, int excludeShellId)
+    {
+        if (player.ShellSlotIds != null)
+        {
+            foreach (int slotSid in player.ShellSlotIds)
+            {
+                if (slotSid > 0 && slotSid != excludeShellId
+                    && player.ShellAmmoById.TryGetValue(slotSid, out int cnt) && cnt > 0)
+                    return slotSid;
+            }
+        }
+        foreach (var kv in player.ShellAmmoById)
+        {
+            if (kv.Key > 0 && kv.Key != excludeShellId && kv.Value > 0)
+                return kv.Key;
+        }
+        return 0;
+    }
+
     private void HandleRequestFire(GameSession session, PK_CR_RequestFire _)
     {
         if (!_players.TryGetValue(session.PlayerGUID, out var player)) return;
+        if (player.IsDead) return;
+        if (player.Room != null && (player.Room.BattleEnded || DateTime.UtcNow < player.Room.CombatStartUtc))
+            return;
+
         int shellId = player.CurrentShellId;
         if (shellId == 0)
         {
@@ -7742,21 +7771,53 @@ public class RoomServer : GameServer
             shellId = gun?.Ammo1Id ?? 1;
             player.CurrentShellId = shellId;
         }
-        // Report the count of the shell that is actually loaded. Previously a single shared
-        // player.ShellCount was sent, so switching to shell 2/3 showed the ББ (slot-0)
-        // count. Now each shell tracks its own count.
-        if (!player.ShellAmmoById.TryGetValue(shellId, out int count) || count <= 0)
+
+        // Enforce real per-shell ammo counts. If the current shell type is empty, auto-switch
+        // to the next non-empty shell slot (or refuse fire if completely out of ammo).
+        int count;
+        if (player.ShellAmmoById.TryGetValue(shellId, out int stored))
         {
-            // Drum/magazine auto-reload for this shell
+            count = stored;
+            if (count <= 0)
+            {
+                int altId = FindNextAvailableShellId(player, shellId);
+                if (altId > 0)
+                {
+                    player.CurrentShellId = altId;
+                    session.Send(new PK_RC_TankShellChange { Flag = 1, ShellId = altId });
+                }
+                else
+                {
+                    session.Send(new PK_RC_TankShellChange { Flag = 2, ShellId = shellId });
+                }
+                return;
+            }
+        }
+        else
+        {
             var reloadGun = _gameTables.GetGun(player.MainGunID);
             count = Math.Max(1, reloadGun?.AmmoLoad ?? 20);
         }
+
         ClearResolvedShot(player, shellId, (short)count);
         var firePkt = new PK_RC_RequestFire { ShellId = (short)shellId, ShellIndex = (short)count };
         session.Send(firePkt);
         count--;
         player.ShellAmmoById[shellId] = count;
         player.ShellCount = count; // keep legacy field roughly in sync
+
+        // When the last shell of this type was just fired, automatically switch to the next
+        // non-empty shell type so the player is never locked out of switching ammo.
+        if (count <= 0)
+        {
+            int nextId = FindNextAvailableShellId(player, shellId);
+            if (nextId > 0)
+            {
+                player.CurrentShellId = nextId;
+                session.Send(new PK_RC_TankShellChange { Flag = 1, ShellId = nextId });
+                Console.WriteLine($"[RS] AutoShellSwitch: {session.PlayerGUID} empty {shellId} -> {nextId}");
+            }
+        }
     }
 
     private void HandleAddClipFire(GameSession session, PK_CR_AddClipFire clip)
@@ -7778,6 +7839,13 @@ public class RoomServer : GameServer
             ? msg.Index
             : (player.CurrentShellId > 0 ? player.CurrentShellId
                : (_gameTables.GetGun(player.MainGunID)?.Ammo1Id ?? 1));
+
+        if (player.ShellAmmoById.TryGetValue(sid, out int rem) && rem <= 0)
+        {
+            session.Send(new PK_RC_TankShellChange { Flag = 2, ShellId = sid });
+            Console.WriteLine($"[RS] ShellChange rejected (empty): {session.PlayerGUID} -> shell {sid}");
+            return;
+        }
 
         bool known = player.ShellSlotIds != null && Array.IndexOf(player.ShellSlotIds, sid) >= 0;
         player.CurrentShellId = sid;
@@ -9547,8 +9615,22 @@ public class RoomServer : GameServer
     {
         if (session == null || room.BattleEnded) return;
         int left = (int)Math.Ceiling((room.CombatStartUtc - DateTime.UtcNow).TotalSeconds);
-        if (left <= 0 || left > 255) return;   // бой уже идёт или комната ещё не стартовала
-        try { session.Send(new PK_RC_TimeCountDown { TimeLeft = left }); } catch { }
+        if (left > 0 && left <= 255)
+        {
+            try { session.Send(new PK_RC_TimeCountDown { TimeLeft = left }); } catch { }
+        }
+        else if (left <= 0 && room.BattleTimeLeft > 0)
+        {
+            // Late joiner after combat already started: sync the live battle timer immediately
+            try
+            {
+                session.Send(new PK_RC_FightTimeLeft
+                {
+                    LeftTime = (ushort)Math.Clamp(room.BattleTimeLeft, 0, ushort.MaxValue),
+                });
+            }
+            catch { }
+        }
     }
 
     // ─────────────────────────── base capture (stronghold) ─────────────────────
@@ -9780,9 +9862,26 @@ public class RoomServer : GameServer
         //   • оставлял _timeCountFlag = true навсегда.
         // Отсчёт клиент ведёт сам от Time.time, ему достаточно ОДНОГО пакета в начале.
 
-        // v12: секундное обслуживание модулей — пожар от бака, автопочинка и истечение дымов.
+        // v12: секундное обслуживание модулей — пожар от бака, автопочинка, истечение дымов и таймер боя.
         if (!room.BattleEnded)
         {
+            if (DateTime.UtcNow >= room.CombatStartUtc && room.BattleTimeLeft > 0)
+            {
+                room.BattleTimeLeft--;
+                if (room.BattleTimeLeft <= 0)
+                {
+                    BroadcastToRoom(room, new PK_RC_FightTimeLeft { LeftTime = 0 });
+                    EndBattle(room);
+                    return;
+                }
+                if (room.BattleTimeLeft % 15 == 0 || room.BattleTimeLeft == 60 || room.BattleTimeLeft == 10)
+                {
+                    BroadcastToRoom(room, new PK_RC_FightTimeLeft
+                    {
+                        LeftTime = (ushort)Math.Clamp(room.BattleTimeLeft, 0, ushort.MaxValue),
+                    });
+                }
+            }
             try { CheckSmokeClouds(room); } catch { }
             try { ProcessBaseCaptureTick(room); } catch { }
             foreach (var p in room.Players.Values)

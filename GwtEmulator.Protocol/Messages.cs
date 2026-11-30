@@ -1399,6 +1399,17 @@ public class PK_RC_TimeCountDown : BaseRequest
     public override void WriteByte(ByteArray byteArray) => byteArray.WriteByte((byte)Math.Clamp(TimeLeft, 0, 255));
 }
 
+[MessagePortal(TkMsgType.NM_RC_FightTimeLeft)]
+public class PK_RC_FightTimeLeft : BaseRequest
+{
+    public ushort LeftTime;
+
+    public PK_RC_FightTimeLeft() => MsgType = TkMsgType.NM_RC_FightTimeLeft;
+
+    public override void WriteByte(ByteArray byteArray) => byteArray.WriteUShort(LeftTime);
+    public override IRequest ReadByte(ByteArray byteArray) { LeftTime = byteArray.ReadUShort(); return this; }
+}
+
 [MessagePortal(TkMsgType.NM_RC_Score)]
 public class PK_RC_Score : BaseRequest
 {

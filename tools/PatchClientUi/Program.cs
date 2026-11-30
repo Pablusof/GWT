@@ -592,6 +592,8 @@ internal static class Program
         var mOnInitPlatform   = module.ImportReference(modType.Methods.First(m => m.Name == "OnServerInfoInitPlatform"));
         var mOnLoginUiSetInfo = module.ImportReference(modType.Methods.First(m => m.Name == "OnLoginUiSetInfo"));
         var mFixTrackTrails   = module.ImportReference(modType.Methods.First(m => m.Name == "FixCustomTrackTrails"));
+        var mCanClipGunFire   = module.ImportReference(modType.Methods.First(m => m.Name == "CanClipGunFire"));
+        var mKeepShellSwitch  = module.ImportReference(modType.Methods.First(m => m.Name == "KeepShellSwitchUnlocked"));
 
         // 1. Hook GameTableMgr.FillDictionaryFromArray -> call CustomTankMod.OnTableLoaded(this, tableName) before every ret
         var tTableMgr = module.Types.First(t => t.Name == "GameTableMgr");
@@ -742,7 +744,37 @@ internal static class Program
             mTrackTrailInit.Body.OptimizeMacros();
         }
 
-        Console.WriteLine("Patched CustomTanks hooks (GameTableMgr, PathManager, ResourcesManager, TankModel, TrackSkinning, TrackTrailGenerator, ServerInfo.InitPlatform, LoginUI.SetInfo) -> TET-100 + In-Game Menu ready!");
+        // 10. Hook GunContinuousFire.RequestFire() -> block clip/burst guns from shooting during pre-battle countdown
+        var tGunContFire = module.Types.First(t => t.Name == "GunContinuousFire");
+        var mReqFire = tGunContFire.Methods.First(m => m.Name == "RequestFire" && m.Parameters.Count == 0);
+        {
+            mReqFire.Body.SimplifyMacros();
+            var il = mReqFire.Body.GetILProcessor();
+            var first = mReqFire.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Call, mCanClipGunFire));
+            il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            mReqFire.Body.OptimizeMacros();
+        }
+
+        // 11. Hook AimAreaUI.UpdateReloadAmmoUI(bool) -> keep shell keys 1/2/3 unlocked when main shell hits 0
+        var tAimAreaUi = module.Types.First(t => t.Name == "AimAreaUI");
+        var mUpdReload = tAimAreaUi.Methods.First(m => m.Name == "UpdateReloadAmmoUI" && m.Parameters.Count == 1);
+        {
+            mUpdReload.Body.SimplifyMacros();
+            var il = mUpdReload.Body.GetILProcessor();
+            var rets = mUpdReload.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+            foreach (var r in rets)
+            {
+                var start = il.Create(OpCodes.Ldarg_0);
+                RedirectBranches(mUpdReload.Body.Instructions, r, start);
+                il.InsertBefore(r, start);
+                il.InsertBefore(r, il.Create(OpCodes.Call, mKeepShellSwitch));
+            }
+            mUpdReload.Body.OptimizeMacros();
+        }
+
+        Console.WriteLine("Patched CustomTanks hooks (GameTableMgr, PathManager, ResourcesManager, TankModel, TrackSkinning, TrackTrailGenerator, GunContinuousFire, AimAreaUI, ServerInfo.InitPlatform, LoginUI.SetInfo) -> ready!");
     }
 
     private static void RedirectBranches(Mono.Collections.Generic.Collection<Instruction> instrs, Instruction oldTarget, Instruction newTarget)
