@@ -4927,6 +4927,19 @@ public class HallServer : GameServer
         }
     }
     private void HandleRespReconnect(GameSession session) => session.Send(new PK_HC_RespReconnectResult { Result = 1 });
+    // Inverse of client CommonTools.ConvertModeFromServer (Assembly-CSharp.cs:17875):
+    // Client converts wire byte -> EBattleMode: 0->0, 1->1, 2->2, 3->6 (Simplified), 5->4 (Defense/PVE).
+    // Sending raw client mode 6 or 4 made the client decode 5 or 3, which PrizeExpMoneyShow did not
+    // recognize and left its UILabel at default prefab text "New Label".
+    internal static byte ConvertModeToServerWire(byte clientMode) => clientMode switch
+    {
+        6 => 3, // Simplified -> client decodes 3 back to 6 (battleresult_simplify)
+        4 => 5, // Defense/PVE -> client decodes 5 back to 4 (battle_typename_4)
+        3 => 4,
+        5 => 6,
+        _ => clientMode, // 0=BaseCapture, 1=Respawn, 2=Commander
+    };
+
     // v12: собирает окно «Статистика боя» из пакета RoomServer'а. Оборона (mode 4)
     // получает PVE-вариант (id 442) с массивом волн/скиллов, остальные режимы —
     // обычный (id 434) с очками лояльности. Пустой пакет -> нулевое окно (не падаем).
@@ -4963,7 +4976,7 @@ public class HallServer : GameServer
             m.LightCount  = r.LightCount;
             m.ChassisShareDamage = r.ChassisShareDamage;
             m.PotentialDamage    = r.PotentialDamage;
-            m.RoomTypeWire= r.ModeWire;
+            m.RoomTypeWire= ConvertModeToServerWire(r.ModeWire);
             m.GroupReward = r.GroupReward;
             m.LoyalPoint  = r.LoyalPoint;
             m.Victims     = r.Victims;   // v16: «повреждено врагов» подробно

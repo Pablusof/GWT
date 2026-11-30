@@ -52,6 +52,11 @@ public sealed class LauncherForm : Form, IBackdropProvider
     private sealed record ChangelogEntry(string Version, string Date, string Badge, Color BadgeColor, string[] Bullets);
     private static readonly ChangelogEntry[] ChangelogEntries =
     {
+        new("v1.5.22", "30 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
+        {
+            "Исправлена надпись «New Label» рядом с ником на экране «Итоги боя»: сервер теперь корректно кодирует тип режима боя под клиентский CommonTools.ConvertModeFromServer (в т.ч. для упрощённого боя и обороны).",
+            "Защита от зависания ботов над обрывами и бетонными стенами: боты на ровной поверхности больше не получают разрешение спускаться с крутых обрывов, проверяют край обрыва под всем корпусом (HasCliffDropUnderHull / NavGrid) и не заваливаются носом на 28° в пустоту над вертикальными стенами (Москва, Дота, Зимний лес и др.).",
+        }),
         new("v1.5.21", "30 ноября 2026", "ФИКС", SpaceTheme.AccentCyan, new[]
         {
             "Видимость союзников за кругом обзора и кругом отрисовки: в клиентском моде (GwtCustomTanks.dll) расширена дальность отрисовки камеры (render_range / farClipPlane) на всю диагональ карты (>= 1600 м, до 3030 м на «Аль Карфаге»), поэтому 3D-модели и контуры союзников больше не пропадают дальше 400 м.",

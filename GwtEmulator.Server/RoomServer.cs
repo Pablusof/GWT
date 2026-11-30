@@ -1682,12 +1682,16 @@ public class RoomServer : GameServer
         float slopeRight = ((FR + BR) - (FL + BL)) / (4f * hw);   // rise per unit right
         float pitch = -MathF.Atan(slopeFwd)   * (180f / MathF.PI); // nose down when descending
         float roll  =  MathF.Atan(slopeRight) * (180f / MathF.PI);
-        // Порог 7.5 м отсекает только резкие обрывы/стены (~45°+), но НЕ сбрасывает наклон
-        // на реальных песчаных барханах 18–30° (раньше порог 3.0 м обнулял pitch/roll и
-        // задняя часть танка тонула в склоне).
+        // Порог 5.0 м и градиент угла отсекают резкие обрывы/стены (~36°+), чтобы корпус
+        // не проседал в бетонную стенку и не зависал носом в воздухе над пропастью, но
+        // сохраняет наклон на реальных проезжих склонах/барханах до ~30°.
         float spread = MathF.Max(MathF.Max(FR, FL), MathF.Max(BR, BL))
                      - MathF.Min(MathF.Min(FR, FL), MathF.Min(BR, BL));
-        if (spread > 7.5f) return ((0f, 0f), float.NaN);
+        float maxEdgeDrop = MathF.Max(
+            MathF.Max(MathF.Abs(FR - FL), MathF.Abs(BR - BL)),
+            MathF.Max(MathF.Abs(FR - BR), MathF.Abs(FL - BL)));
+        if (spread > 5.0f || maxEdgeDrop > 4.6f || MathF.Abs(slopeFwd) > 0.68f || MathF.Abs(slopeRight) > 0.68f)
+            return ((0f, 0f), float.NaN);
         if (MathF.Abs(pitch) < 1.2f) pitch = 0f;
         if (MathF.Abs(roll)  < 1.2f) roll  = 0f;
         pitch = Math.Clamp(pitch, -28f, 28f);
@@ -2190,6 +2194,59 @@ public class RoomServer : GameServer
         return false;
     }
 
+    // True when the tank's current position already sits on a steep slope (> MaxSlopeGrade)
+    // and therefore needs downhill-only escape permission. Flat ground NEVER gets downhill cliff permission.
+    private bool IsOnSteepSlope(BattleRoom room, float x, float z)
+    {
+        if (!TerrainHeightmaps.ByMap.ContainsKey(room.MapId)) return false;
+        if (TrySampleBridgeDeck(room.MapId, x, z, out _)) return false;
+        float c = GroundAt(room, x, z, out bool ok);
+        if (!ok) return false;
+        const float r = 3.0f;
+        float g1 = GroundAt(room, x + r, z, out bool o1);
+        float g2 = GroundAt(room, x - r, z, out bool o2);
+        float g3 = GroundAt(room, x, z + r, out bool o3);
+        float g4 = GroundAt(room, x, z - r, out bool o4);
+        float maxG = MathF.Max(
+            MathF.Max(o1 ? MathF.Abs(g1 - c) / r : 0f, o2 ? MathF.Abs(g2 - c) / r : 0f),
+            MathF.Max(o3 ? MathF.Abs(g3 - c) / r : 0f, o4 ? MathF.Abs(g4 - c) / r : 0f));
+        return maxG > MaxSlopeGrade;
+    }
+
+    // Maximum vertical terrain drop across the 8 hull-rim probe points around (x, z).
+    private float MaxHullCliffDrop(BattleRoom room, float x, float z)
+    {
+        if (!TerrainHeightmaps.ByMap.ContainsKey(room.MapId)) return 0f;
+        if (TrySampleBridgeDeck(room.MapId, x, z, out _)) return 0f;
+        float c = GroundAt(room, x, z, out bool ok);
+        if (!ok) return 0f;
+        const float r = 3.4f;
+        const float d = 2.4f; // ~3.4 / sqrt(2)
+        ReadOnlySpan<(float dx, float dz)> offsets = stackalloc (float, float)[]
+        {
+            (r, 0f), (-r, 0f), (0f, r), (0f, -r),
+            (d, d), (d, -d), (-d, d), (-d, -d),
+        };
+        float worst = 0f;
+        for (int i = 0; i < offsets.Length; i++)
+        {
+            float sx = x + offsets[i].dx, sz = z + offsets[i].dz;
+            if (TrySampleBridgeDeck(room.MapId, sx, sz, out _)) continue;
+            float g = GroundAt(room, sx, sz, out bool gok);
+            if (gok)
+            {
+                float diff = MathF.Abs(g - c);
+                if (diff > worst) worst = diff;
+            }
+        }
+        return worst;
+    }
+
+    // True when placing a tank hull at (x, z) would overhang a sheer cliff/wall drop-off
+    // (preventing tanks from hanging mid-air over vertical ledges like Moscow's 19m concrete drop).
+    private bool HasCliffDropUnderHull(BattleRoom room, float x, float z)
+        => MaxHullCliffDrop(room, x, z) > 2.85f;
+
     private const float SolidTankSpacing  = 5.0f;
     private const float CasemateMaxArcDeg = 12f;
 
@@ -2244,6 +2301,9 @@ public class RoomServer : GameServer
     {
         (newX, newZ) = RejectObstacles(curX, curZ, newX, newZ, obstacles, curY);
         bool curInHazard = IsNavHazard(room, curX, curZ);
+        bool curOnSteep  = IsOnSteepSlope(room, curX, curZ);
+        float curDrop    = MaxHullCliffDrop(room, curX, curZ);
+        bool curOnLedge  = curDrop > 2.85f;
 
         bool CanMoveTo(float tx, float tz)
         {
@@ -2253,7 +2313,10 @@ public class RoomServer : GameServer
                 return false;
             if (obstacles.Length != 0 && SegmentHitsAnyObstacle(curX, curZ, tx, tz, obstacles, BotHullRadius, curY))
                 return false;
-            if (TooSteep(room, curX, curZ, tx, tz, allowDownhillEscape: true))
+            if (TooSteep(room, curX, curZ, tx, tz, allowDownhillEscape: curOnSteep))
+                return false;
+            float nextDrop = MaxHullCliffDrop(room, tx, tz);
+            if (nextDrop > 2.85f && (!curOnLedge || nextDrop >= curDrop - 0.15f))
                 return false;
             if (StepHitsTankOrWreck(room, bot, curX, curZ, tx, tz))
                 return false;
@@ -2320,6 +2383,8 @@ public class RoomServer : GameServer
         BattleRoom room, RoomPlayer bot, float baseYawDeg, float lookDist, ObstacleBox[] obstacles, MapConfig cfg)
     {
         bool curInHazard = IsNavHazard(room, bot.PosX, bot.PosZ);
+        float curDrop    = MaxHullCliffDrop(room, bot.PosX, bot.PosZ);
+        bool curOnLedge  = curDrop > 2.85f;
 
         bool ClearAt(float degOffset)
         {
@@ -2333,6 +2398,8 @@ public class RoomServer : GameServer
             if (obstacles.Length != 0 && SegmentHitsAnyObstacle(bot.PosX, bot.PosZ, px, pz, obstacles, BotHullRadius, bot.PosY))
                 return false;
             if (SegmentTooSteep(room, bot.PosX, bot.PosZ, px, pz))
+                return false;
+            if (!curOnLedge && HasCliffDropUnderHull(room, px, pz))
                 return false;
             if (StepHitsTankOrWreck(room, bot, bot.PosX, bot.PosZ, px, pz, SolidTankSpacing - 0.3f))
                 return false;
@@ -2425,10 +2492,15 @@ public class RoomServer : GameServer
         float nx = Math.Clamp(bot.PosX + pushX, cfg.XMin + 5f, cfg.XMax - 5f);
         float nz = Math.Clamp(bot.PosZ + pushZ, cfg.ZMin + 5f, cfg.ZMax - 5f);
         bool curInHazard = IsNavHazard(room, bot.PosX, bot.PosZ);
+        bool curOnSteep  = IsOnSteepSlope(room, bot.PosX, bot.PosZ);
+        float curDrop    = MaxHullCliffDrop(room, bot.PosX, bot.PosZ);
+        bool curOnLedge  = curDrop > 2.85f;
+        float nextDrop   = MaxHullCliffDrop(room, nx, nz);
         if ((curInHazard || !IsNavHazard(room, nx, nz))
             && !SegmentHitsAnyObstacle(bot.PosX, bot.PosZ, nx, nz, obstacles, BotHullRadius, bot.PosY)
             && !InsideObstacle(nx, nz, obstacles, BotHullRadius, bot.PosY)
-            && !TooSteep(room, bot.PosX, bot.PosZ, nx, nz, allowDownhillEscape: true))
+            && !TooSteep(room, bot.PosX, bot.PosZ, nx, nz, allowDownhillEscape: curOnSteep)
+            && (nextDrop <= 2.85f || (curOnLedge && nextDrop < curDrop - 0.15f)))
         {
             bot.PosX = nx;
             bot.PosZ = nz;
@@ -2486,6 +2558,9 @@ public class RoomServer : GameServer
         const float reach = 45f, stepLen = 5f;
         float startY = SampleHeight(room, x, z);
         bool curInHazard = IsNavHazard(room, x, z);
+        bool curOnSteep  = IsOnSteepSlope(room, x, z);
+        float curDrop    = MaxHullCliffDrop(room, x, z);
+        bool curOnLedge  = curDrop > 2.85f;
         float bestClear = -1f, bestX = 0f, bestZ = 0f;
         int start = _random.Next(probes);
         for (int k = 0; k < probes; k++)
@@ -2500,7 +2575,8 @@ public class RoomServer : GameServer
                 if (px < cfg.XMin + 5f || px > cfg.XMax - 5f || pz < cfg.ZMin + 5f || pz > cfg.ZMax - 5f
                     || (!curInHazard && IsNavHazard(room, px, pz))
                     || (obstacles.Length != 0 && SegmentHitsAnyObstacle(x, z, px, pz, obstacles, BotHullRadius, startY))
-                    || TooSteep(room, x, z, px, pz, allowDownhillEscape: true)
+                    || TooSteep(room, x, z, px, pz, allowDownhillEscape: curOnSteep)
+                    || (!curOnLedge && HasCliffDropUnderHull(room, px, pz))
                     || StepHitsTankOrWreck(room, bot, x, z, px, pz))
                 { clear = d - stepLen; break; }
             }
@@ -5310,20 +5386,34 @@ public class RoomServer : GameServer
             float[] dmuls = { 1f, 1f, 1f, 1f, 1.414f, 1.414f, 1.414f, 1.414f };
             for (int c = 0; c < cols; c++)
             {
+                float wx = ox + (c + 0.5f) * cell;
                 for (int r = 0; r < rows; r++)
                 {
                     if (onBridge[c, r]) continue;
                     float g = ground[c, r];
+                    bool steep = false;
                     for (int k = 0; k < 8; k++)
                     {
                         int nc = c + dcs[k], nr = r + drs[k];
                         if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
                         if (MathF.Abs(ground[nc, nr] - g) / (cell * dmuls[k]) > MaxSlopeGrade)
                         {
-                            cliffEdge[c, r] = true;
-                            blocked[c, r] = true;
+                            steep = true;
                             break;
                         }
+                    }
+                    // Also check fine +/-3.4m local drop-off around the cell center so narrow vertical
+                    // cliff ledges (e.g. Moscow's 19m drop) cannot leave a passable overhang cell.
+                    if (!steep)
+                    {
+                        float wz = oz + (r + 0.5f) * cell;
+                        if (HasCliffDropUnderHull(room, wx, wz))
+                            steep = true;
+                    }
+                    if (steep)
+                    {
+                        cliffEdge[c, r] = true;
+                        blocked[c, r] = true;
                     }
                 }
             }
