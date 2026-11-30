@@ -204,18 +204,39 @@ public class LoginServer : GameServer
     {
         Console.WriteLine($"[LS] SouzLogin: PersId={login.PersId}, Name='{login.PersName}', ServerId={login.ServerId}");
 
-        var account = _accountRepo.GetByUsername(login.PersName);
+        string cleanName = SanitizePlayerName(login.PersName);
+        var account = _accountRepo.GetByUsername(cleanName);
+        if (account != null && HallServer.IsGuidOnlineFromOtherIp(account.PlayerGUID, session.RemoteEndPoint))
+        {
+            string baseName = cleanName.Length > 17 ? cleanName[..17] : cleanName;
+            string resolvedName = baseName + "_2";
+            Account? resolvedAcc = null;
+            for (int suffix = 2; suffix <= 99; suffix++)
+            {
+                string cand = $"{baseName}_{suffix}";
+                var existing = _accountRepo.GetByUsername(cand);
+                if (existing == null || !HallServer.IsGuidOnlineFromOtherIp(existing.PlayerGUID, session.RemoteEndPoint))
+                {
+                    resolvedName = cand;
+                    resolvedAcc = existing;
+                    break;
+                }
+            }
+            Console.WriteLine($"[LS] SouzLogin account '{cleanName}' (GUID={account.PlayerGUID}) already online from another IP; assigning '{resolvedName}' to {session.RemoteEndPoint}");
+            cleanName = resolvedName;
+            account = resolvedAcc;
+        }
         if (account == null)
         {
-            account = _accountRepo.CreateAccount(login.PersName, "", login.PersName);
+            account = _accountRepo.CreateAccount(cleanName, "", cleanName);
             _tankRepo.CreateStarterTank(account.PlayerGUID);
             _tankRepo.CreateAllTanks(account.PlayerGUID);
             SeedLocalTestAccountState(account.PlayerGUID);
-            Console.WriteLine($"[LS] New account from SouzLogin: '{login.PersName}' GUID={account.PlayerGUID}");
+            Console.WriteLine($"[LS] New account from SouzLogin: '{cleanName}' GUID={account.PlayerGUID}");
         }
         else
         {
-            Console.WriteLine($"[LS] Existing account from SouzLogin: '{login.PersName}' GUID={account.PlayerGUID}");
+            Console.WriteLine($"[LS] Existing account from SouzLogin: '{cleanName}' GUID={account.PlayerGUID}");
         }
 
         EnsureLocalTestAccountState(account.PlayerGUID);

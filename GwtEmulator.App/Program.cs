@@ -113,7 +113,9 @@ class Program
         };
         string? assetRootConfigPath = Array.Find(assetRootCandidates, File.Exists);
         string localAssetsDir = Path.Combine(baseDir, "AssetBundles");
-        string assetRootDir = Directory.Exists(localAssetsDir) ? localAssetsDir : "AssetBundles";
+        string parentAssetsDir = Path.Combine(baseDir, "..", "AssetBundles");
+        string assetRootDir = Directory.Exists(localAssetsDir) ? localAssetsDir
+            : (Directory.Exists(parentAssetsDir) ? Path.GetFullPath(parentAssetsDir) : "AssetBundles");
         if (assetRootConfigPath != null)
         {
             var configured = File.ReadAllText(assetRootConfigPath).Trim();

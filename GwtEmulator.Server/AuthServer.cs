@@ -108,14 +108,14 @@ public class AuthServer
                 }
                 else if (path == "/TK/set_nick")
                 {
-                    responseBody = HandleSetNicknameAction(query);
+                    responseBody = HandleSetNicknameAction(query, client.Client.RemoteEndPoint?.ToString() ?? string.Empty);
                 }
                 else if (path == "/admin")
                 {
                     var qp = ParseQueryString(query);
                     if ((qp["cmd"] ?? "") == "set_nick")
                     {
-                        responseBody = HandleSetNicknameAction(query);
+                        responseBody = HandleSetNicknameAction(query, client.Client.RemoteEndPoint?.ToString() ?? string.Empty);
                     }
                     else if (!isLocalHost)
                     {
@@ -200,14 +200,18 @@ public class AuthServer
         return "name:\"result=succ&status=ok&login=Player\"";
     }
 
-    private string HandleSetNicknameAction(string query)
+    private string HandleSetNicknameAction(string query, string remoteEndPoint)
     {
         if (AdminAccountRepo == null) return "ERR:AccountRepo не инициализирован";
         var p = ParseQueryString(query);
         string persId = p["persId"] ?? p["sz_pers_id"] ?? "";
         string nick = p["nick"] ?? p["name"] ?? "";
 
-        if (AdminAccountRepo.SetNicknameForPersId(persId, nick, out string err))
+        if (AdminAccountRepo.SetNicknameForPersId(
+                persId,
+                nick,
+                out string err,
+                guid => HallServer.IsGuidOnlineFromOtherIp(guid, remoteEndPoint)))
         {
             string saved = AdminAccountRepo.GetNicknameByPersId(persId) ?? nick;
             Console.WriteLine($"[Auth] Nickname bound: persId={persId} -> '{saved}'");

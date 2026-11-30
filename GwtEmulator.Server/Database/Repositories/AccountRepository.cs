@@ -129,7 +129,11 @@ public class AccountRepository
         return s.Length > 18 ? s[..18] : s;
     }
 
-    public bool SetNicknameForPersId(string persId, string requestedNick, out string error)
+    public bool SetNicknameForPersId(
+        string persId,
+        string requestedNick,
+        out string error,
+        Func<long, bool>? isGuidOnlineElsewhere = null)
     {
         error = string.Empty;
         string cleanPersId = (persId ?? string.Empty).Trim();
@@ -154,14 +158,36 @@ public class AccountRepository
             ?? GetByUsername(defaultUsername)
             ?? FindByPlayerName(defaultUsername);
 
-        // Ensure target nick is not owned by a DIFFERENT account
         var ownerOfTargetNick = FindByPlayerName(cleanNick);
-        if (ownerOfTargetNick != null &&
-            (existingForThisPers == null || ownerOfTargetNick.PlayerGUID != existingForThisPers.PlayerGUID))
+        if (ownerOfTargetNick != null)
         {
-            // Also check if an unlogged PlayerAlias reserved it for a different persId
-            error = $"Ник «{cleanNick}» уже занят другим игроком";
-            return false;
+            if (isGuidOnlineElsewhere != null && isGuidOnlineElsewhere(ownerOfTargetNick.PlayerGUID))
+            {
+                error = $"Ник «{cleanNick}» сейчас используется другим игроком в сети";
+                return false;
+            }
+
+            // Switching to an existing offline account by name (e.g. from the in-game menu):
+            // rebind this persId to that account's exact name without renaming any other account.
+            if (existingForThisPers == null || ownerOfTargetNick.PlayerGUID != existingForThisPers.PlayerGUID)
+            {
+                string canonicalNick = ownerOfTargetNick.PlayerName;
+                using var delOld = _db.Connection.CreateCommand();
+                delOld.CommandText = "DELETE FROM PlayerAliases WHERE LOWER(PlayerName) = LOWER(@n) AND PersId <> @p";
+                delOld.Parameters.AddWithValue("@n", canonicalNick);
+                delOld.Parameters.AddWithValue("@p", cleanPersId);
+                delOld.ExecuteNonQuery();
+
+                using var rebind = _db.Connection.CreateCommand();
+                rebind.CommandText = @"
+                    INSERT INTO PlayerAliases (PersId, PlayerName, UpdatedAt)
+                    VALUES (@p, @n, CURRENT_TIMESTAMP)
+                    ON CONFLICT(PersId) DO UPDATE SET PlayerName = excluded.PlayerName, UpdatedAt = CURRENT_TIMESTAMP";
+                rebind.Parameters.AddWithValue("@p", cleanPersId);
+                rebind.Parameters.AddWithValue("@n", canonicalNick);
+                rebind.ExecuteNonQuery();
+                return true;
+            }
         }
 
         using var checkAlias = _db.Connection.CreateCommand();
@@ -170,8 +196,11 @@ public class AccountRepository
         checkAlias.Parameters.AddWithValue("@p", cleanPersId);
         if (checkAlias.ExecuteScalar() != null)
         {
-            error = $"Ник «{cleanNick}» уже занят другим игроком";
-            return false;
+            using var clearStale = _db.Connection.CreateCommand();
+            clearStale.CommandText = "DELETE FROM PlayerAliases WHERE LOWER(PlayerName) = LOWER(@n) AND PersId <> @p";
+            clearStale.Parameters.AddWithValue("@n", cleanNick);
+            clearStale.Parameters.AddWithValue("@p", cleanPersId);
+            clearStale.ExecuteNonQuery();
         }
 
         if (existingForThisPers != null)

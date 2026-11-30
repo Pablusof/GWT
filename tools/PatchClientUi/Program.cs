@@ -589,6 +589,8 @@ internal static class Program
         var mEnsureCustomIcon = module.ImportReference(modType.Methods.First(m => m.Name == "EnsureCustomIcon"));
         var mApplyCustomModel = module.ImportReference(modType.Methods.First(m => m.Name == "ApplyCustomModel"));
         var mIsCustomMove     = module.ImportReference(modType.Methods.First(m => m.Name == "IsCustomTankMove"));
+        var mOnInitPlatform   = module.ImportReference(modType.Methods.First(m => m.Name == "OnServerInfoInitPlatform"));
+        var mOnLoginUiSetInfo = module.ImportReference(modType.Methods.First(m => m.Name == "OnLoginUiSetInfo"));
 
         // 1. Hook GameTableMgr.FillDictionaryFromArray -> call CustomTankMod.OnTableLoaded(this, tableName) before every ret
         var tTableMgr = module.Types.First(t => t.Name == "GameTableMgr");
@@ -689,7 +691,39 @@ internal static class Program
             mTrackUv.Body.OptimizeMacros();
         }
 
-        Console.WriteLine("Patched CustomTanks hooks (GameTableMgr, PathManager, ResourcesManager, TankModel, TrackSkinning) -> TET-100 ready!");
+        // 7. Hook ServerInfo.InitPlatform() -> arm standalone in-game Offline / Radmin VPN menu + Discord RPC
+        var tServerInfo = module.Types.First(t => t.Name == "ServerInfo");
+        var mInitPlatform = tServerInfo.Methods.First(m => m.Name == "InitPlatform" && m.Parameters.Count == 0);
+        {
+            mInitPlatform.Body.SimplifyMacros();
+            var il = mInitPlatform.Body.GetILProcessor();
+            var rets = mInitPlatform.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+            foreach (var r in rets)
+            {
+                var start = il.Create(OpCodes.Ldarg_0);
+                RedirectBranches(mInitPlatform.Body.Instructions, r, start);
+                il.InsertBefore(r, start);
+                il.InsertBefore(r, il.Create(OpCodes.Call, mOnInitPlatform));
+            }
+            mInitPlatform.Body.OptimizeMacros();
+        }
+
+        // 8. Hook LoginUI.SetInfo(bool) -> open/close our in-game Offline / Radmin VPN menu instead of raw dev inputs
+        var tLoginUi = module.Types.First(t => t.Name == "LoginUI");
+        var mSetInfo = tLoginUi.Methods.First(m => m.Name == "SetInfo" && m.Parameters.Count == 1);
+        {
+            var il = mSetInfo.Body.GetILProcessor();
+            mSetInfo.Body.Instructions.Clear();
+            mSetInfo.Body.ExceptionHandlers.Clear();
+            mSetInfo.Body.Variables.Clear();
+            mSetInfo.Body.InitLocals = false;
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, mOnLoginUiSetInfo);
+            il.Emit(OpCodes.Ret);
+        }
+
+        Console.WriteLine("Patched CustomTanks hooks (GameTableMgr, PathManager, ResourcesManager, TankModel, TrackSkinning, ServerInfo.InitPlatform, LoginUI.SetInfo) -> TET-100 + In-Game Menu ready!");
     }
 
     private static void RedirectBranches(Mono.Collections.Generic.Collection<Instruction> instrs, Instruction oldTarget, Instruction newTarget)

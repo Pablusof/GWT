@@ -48,6 +48,54 @@ namespace GwtCustomTanks
         private static bool _voiceFallbackApplied;
         private static bool _hiddenMapsUnlocked;
 
+        // ── 0. Standalone In-Game Menu & Discord RPC hooks (no external launcher needed) ──
+        public static void OnServerInfoInitPlatform(ServerInfo info)
+        {
+            if (info == null) return;
+            try
+            {
+                // Route Tank.exe startup into our in-game Offline / Radmin VPN selection menu
+                // even when launched directly without command-line args or a launcher.
+                info.inGameAuthorization = true;
+                info.MailruAuthToken = string.Empty;
+                InGameDiscordRpc.StartOnce();
+                Debug.Log("[GwtCustomTanks] In-game Offline / Radmin VPN menu armed + Discord RPC started.");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] OnServerInfoInitPlatform error: " + ex);
+            }
+        }
+
+        public static void OnLoginUiSetInfo(LoginUI ui, bool isActive)
+        {
+            try
+            {
+                // Always keep legacy Chinese dev LoginUI fields hidden
+                if (ui != null)
+                {
+                    if (ui.InputName != null) ui.InputName.gameObject.SetActive(false);
+                    if (ui.InputPassword != null) ui.InputPassword.gameObject.SetActive(false);
+                    if (ui.LoginIn != null) ui.LoginIn.gameObject.SetActive(false);
+                    if (ui.NameSprite != null) ui.NameSprite.gameObject.SetActive(false);
+                }
+
+                if (isActive)
+                {
+                    try { UILoaing.CloseUiloading(); } catch { }
+                    InGameConnectMenu.ShowMenu(GameManager.ServerInfo);
+                }
+                else
+                {
+                    InGameConnectMenu.HideMenu();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[GwtCustomTanks] OnLoginUiSetInfo error: " + ex);
+            }
+        }
+
         // ── 1. Map custom VehicleId -> donor AssetBundle VehicleId ────────────
         public static int MapAssetVehicleId(int vehicleId)
         {
